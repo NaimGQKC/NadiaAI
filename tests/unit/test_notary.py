@@ -179,3 +179,78 @@ def test_town_of_death_is_not_shown_without_a_home_address():
     record, _ = build_record(NOTICE, extracted(causantes=deceased(ultimo_domicilio=None)))
 
     assert record["municipio"] == ""
+
+
+def test_heir_the_notice_says_renounced_is_dropped_even_if_the_model_misses_it():
+    text = (
+        "Declaración de herederos abintestato de don Zacarías Ombrete Luna, que dejó un hijo, "
+        "Pío Ombrete Sanz, mayor de edad, vecino de Fraga, que renunció a la herencia."
+    )
+    data = extracted(
+        herederos=[{"nombre": "Pío Ombrete Sanz", "parentesco": "hijo"}], solicitantes=[]
+    )
+
+    record, reason = build_record(text, data)
+
+    assert record is None
+    assert reason == "el heredero nombrado renunció"
+
+
+def test_courtesy_titles_are_removed_from_names():
+    text = NOTICE
+    data = extracted(
+        causantes=deceased(nombre="don Zacarías Ombrete Luna"),
+        herederos=[{"nombre": "doña Rita Ombrete Luna", "parentesco": "hermana"}],
+    )
+
+    record, _ = build_record(text, data)
+
+    assert record["causante"] == "Zacarías Ombrete Luna"
+    assert record["herederos"] == ["Rita Ombrete Luna (hermana)"]
+
+
+def test_model_may_list_renouncers_as_objects():
+    data = extracted(
+        herederos=[{"nombre": "Pío Ombrete Luna", "parentesco": "hijo"}],
+        renuncian=[{"nombre": "Pío Ombrete Luna", "parentesco": "hijo"}],
+        solicitantes=[],
+    )
+
+    record, reason = build_record(NOTICE, data)
+
+    assert record is None
+    assert reason == "el heredero nombrado renunció"
+
+
+def test_people_and_deceased_may_come_back_as_plain_strings():
+    data = extracted(herederos=["Pío Ombrete Luna"], causantes=["Zacarías Ombrete Luna"])
+
+    record, _ = build_record(NOTICE, data)
+
+    assert record["causante"] == "Zacarías Ombrete Luna"
+    assert record["herederos"] == ["Pío Ombrete Luna"]
+
+
+def test_signing_date_of_the_notice_is_not_a_death_date():
+    text = NOTICE + " Zaragoza, 13 de noviembre de 2026.- El Notario."
+    data = extracted(causantes=deceased(fecha_fallecimiento="2026-11-13"))
+
+    record, _ = build_record(text, data)
+
+    assert record["fecha_fallecimiento"] == ""
+
+
+def test_date_placeholder_echoed_by_the_model_is_blank():
+    data = extracted(causantes=deceased(fecha_fallecimiento="AAAA-MM-DD"))
+
+    record, _ = build_record(NOTICE, data)
+
+    assert record["fecha_fallecimiento"] == ""
+
+
+def test_courtesy_title_is_removed_from_the_spouse():
+    widow = deceased(conyuge_vivo="doña Rita Ombrete Luna")
+
+    record, _ = build_record(NOTICE, extracted(causantes=widow))
+
+    assert record["conyuge_vivo"] == "Rita Ombrete Luna"
