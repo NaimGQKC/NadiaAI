@@ -11,6 +11,8 @@ import html
 import re
 import unicodedata
 
+from nadia_ai.utils.names import strip_honorific
+
 PROVINCES = ("ZARAGOZA", "HUESCA", "TERUEL")
 
 _INDEX_TOKEN = re.compile(r'<h6[^>]*>(.*?)</h6>|<li class="notif">(.*?)</li>', re.DOTALL)
@@ -31,6 +33,10 @@ _RELATIVE = re.compile(
     r"hij|herman|sobrin|niet|padre|madre|c[oó]nyuge|espos|viud|prim|t[ií][oa]|pareja|abuel",
     re.IGNORECASE,
 )
+_RENOUNCED_AFTER = re.compile(r"\bque\s+(?:ha\s+)?renunci")
+_SIGNED = re.compile(r"(\d{1,2}) de (\w+) de (\d{4})\.- el notario")
+_MONTHS = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+           "septiembre", "octubre", "noviembre", "diciembre")
 _STOPWORDS = {"de", "del", "la", "las", "los", "y", "don", "dona", "d"}
 
 
@@ -108,6 +114,32 @@ def _dni(dni: str, deceased: str, folded: str) -> str:
     return ""
 
 
+def _renounced_in_text(name: str, folded: str) -> bool:
+    """The notice says, right after this name, that the person renounced."""
+    return any(
+        _RENOUNCED_AFTER.search(folded[m.end():m.end() + 250])
+        for m in re.finditer(re.escape(_fold(name)), folded)
+    )
+
+
+def _people(value) -> list[dict]:
+    """The model sometimes answers with bare names instead of objects."""
+    return [p if isinstance(p, dict) else {"nombre": str(p)} for p in value or []]
+
+
+def _death_date(value: str, folded: str) -> str:
+    """Drop the date the notary signed, which the model can mistake for the death."""
+    value = (value or "").strip()
+    signed = {
+        f"{year}-{_MONTHS.index(month) + 1:02d}-{int(day):02d}"
+        for day, month, year in _SIGNED.findall(folded)
+        if month in _MONTHS
+    }
+    if not re.fullmatch(r"(19|20)\d\d-\d\d-\d\d", value) or value in signed:
+        return ""
+    return value
+
+
 def build_record(text: str, data: dict) -> tuple[dict | None, str]:
     """Check the proposed fields against the notice.
 
@@ -118,12 +150,15 @@ def build_record(text: str, data: dict) -> tuple[dict | None, str]:
     if has_no_assets(text):
         return None, NO_ASSETS_REASON
 
-    deceased = [c for c in data.get("causantes") or [] if _named_in(c.get("nombre"), words)]
+    deceased = [c for c in _people(data.get("causantes")) if _named_in(c.get("nombre"), words)]
     if not deceased:
         return None, "no se identifica al fallecido"
 
+    deceased = [{**c, "nombre": strip_honorific(c["nombre"].strip())} for c in deceased]
     dead = {_fold(c["nombre"]) for c in deceased}
-    renounced = {_fold(n) for n in data.get("renuncian") or []}
+    renounced = {
+        _fold(strip_honorific(p.get("nombre") or "")) for p in _people(data.get("renuncian"))
+    }
     state_named = False
     renounced_named = False
     heirs: list[str] = []
@@ -131,21 +166,21 @@ def build_record(text: str, data: dict) -> tuple[dict | None, str]:
 
     def add(person: dict, label: str) -> None:
         nonlocal state_named, renounced_named
-        name = (person.get("nombre") or "").strip()
+        name = strip_honorific((person.get("nombre") or "").strip())
         key = _fold(name)
         if _STATE.search(key):
             state_named = True
-        elif key in renounced:
+        elif key in renounced or _renounced_in_text(name, folded):
             renounced_named = True
         elif key not in dead and key not in seen and _named_in(name, words):
             seen.add(key)
             heirs.append(f"{name} ({label})" if label else name)
 
-    for person in data.get("herederos") or []:
+    for person in _people(data.get("herederos")):
         add(person, (person.get("parentesco") or "").strip())
     if not heirs:
         surnames = {w for c in deceased for w in _words(c["nombre"])[1:]}
-        for person in data.get("solicitantes") or []:
+        for person in _people(data.get("solicitantes")):
             related = _RELATIVE.search(person.get("parentesco") or "")
             if related or surnames & set(_words(person.get("nombre"))[1:]):
                 add(person, "solicitante")
@@ -167,9 +202,9 @@ def build_record(text: str, data: dict) -> tuple[dict | None, str]:
     spouse = (main.get("conyuge_vivo") or "").strip()
 
     return {
-        "causante": "; ".join(c["nombre"].strip() for c in deceased),
+        "causante": "; ".join(c["nombre"] for c in deceased),
         "dni": _dni(main.get("dni") or "", main["nombre"], folded),
-        "fecha_fallecimiento": (main.get("fecha_fallecimiento") or "").strip(),
+        "fecha_fallecimiento": _death_date(main.get("fecha_fallecimiento"), folded),
         "domicilio": address,
         "domicilio_con_numero": bool(address) and has_number,
         "municipio": (main.get("municipio") or "").strip() if address else "",

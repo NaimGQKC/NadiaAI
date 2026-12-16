@@ -48,8 +48,10 @@ Reglas:
   y número si aparecen (si solo consta el pueblo o ciudad, pon eso). Nunca la de la
   notaría ni la del solicitante.
 - dni: solo el del fallecido.
-- herederos: personas VIVAS señaladas como herederas, con nombre y apellidos completos.
-  No incluyas a quien falleció antes ni al fallecido.
+- herederos: personas VIVAS señaladas como herederas, con nombre y apellidos completos
+  (si varias comparten apellidos, repítelos en cada una).
+  No incluyas a quien falleció antes ni al fallecido, ni a parientes que el anuncio
+  menciona pero no llama a heredar.
 - renuncian: quienes renunciaron a la herencia.
 - solicitantes: quien pide el acta, con su parentesco si consta.
 - No inventes nada. Usa null o [] si no consta.
