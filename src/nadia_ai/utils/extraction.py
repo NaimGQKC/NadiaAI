@@ -414,6 +414,11 @@ def run_heir_extraction(conn, limit: int = 200, extra_where: str = "", deadline:
                 
             if "boe.es" in fetch_url:
                 full_text = extract_pdf_text(fetch_url)
+            elif "zaragoza.es/sede/servicio/tablon-edicto/" in fetch_url:
+                # Scanned PDF, no text layer, host rejects the default UA → OCR path.
+                from nadia_ai.utils.pdf_text import fetch_document_text
+
+                full_text = fetch_document_text(fetch_url)
             else:
                 # Generic webpage text extraction
                 try:

@@ -175,6 +175,49 @@ _NOT_HEIR = re.compile(
 )
 _NOT_PROTO = re.compile(r"(?i)n[uú]mero\s+([0-9]{1,6})\s+de\s+mi\s+protocolo")
 _NOT_DOMICILE = re.compile(r"(?i)[uú]ltimo\s+domicilio\s+en\s+([A-Za-zñÑáéíóúÁÉÍÓÚ ()-]{3,60}?)[,.]")
+
+# Street-level last domicile. The deceased's own address is the single most useful
+# fact in a notarial edict (it is what a registry/Catastro lookup needs), but the
+# city-only `_NOT_DOMICILE` above stops at the first comma and drops the street and
+# number. Real wordings seen in BOE-N:
+#   "último domicilio en la calle Peña Santa de Enol, nº 6, 8º C, falleció…"
+#   "último domicilio en Logroño (La Rioja), en la Calle Villamediana 28, planta 6ª"
+#   "último domicilio sito en Avenida Marítima, número 25, 4º piso, puerta 403"
+#   "último domicilio en Llíria (Valencia), calle Sant Pasqual Bailón, número 9, B"
+_DOM_CLAUSE = re.compile(r"(?i)[uú]ltimo\s+domicilio\b(?P<rest>.{0,220})")
+_STREET_NUM = re.compile(
+    r"(?i)\b(?P<via>calle|c/|avenida|avda\.?|av\.|paseo|plaza|pza\.?|camino|carretera|ctra\.?|"
+    r"ronda|traves[ií]a|urbanizaci[oó]n|glorieta|pasaje|barrio)\s+"
+    r"(?P<name>[A-Za-zñÑáéíóúÁÉÍÓÚüÜçÇ'.\- ]{2,60}?)\s*,?\s*"
+    r"(?:(?:n[uú]mero|n[uú]m\.?|n[º°o]\.?)\s*)?(?P<num>\d{1,4})\b"
+)
+
+
+def parse_domicile_street(text: str) -> str:
+    """Return 'Calle Nombre N' from the deceased's last-domicile clause, or ''.
+
+    Only the clause after "último domicilio" is searched, so the notary's own office
+    address (which also appears in every notarial edict) is never returned. Floor,
+    door and stair are dropped: registry/Catastro lookups key on street + number."""
+    t = _collapse(text)
+    m = _DOM_CLAUSE.search(t)
+    if not m:
+        return ""
+    rest = m.group("rest")
+    # Stop at the end of the sentence so a following notary-office address is never
+    # picked up (abbreviation dots like "Avda." / "nº." are not sentence ends).
+    for e in re.finditer(r"([^\s.]+)\.\s+(?=[A-ZÁÉÍÓÚÑ])", rest):
+        if e.group(1).lower() not in {"avda", "av", "ctra", "pza", "c", "n", "núm", "num", "nº", "pl", "ps", "urb"}:
+            rest = rest[: e.start() + len(e.group(1))]
+            break
+    s = _STREET_NUM.search(rest)
+    if not s:
+        return ""
+    name = re.sub(r"^(?:la\s+|el\s+)", "", s.group("name").strip(" ,."), flags=re.IGNORECASE)
+    via = s.group("via").rstrip(".").capitalize()
+    return f"{via} {name} {s.group('num')}"
+
+
 _NOT_OFFICE = re.compile(r"(?i)despacho\s+profesional\s+sito\s+en\s+(.+?)[,.](?:\s+a\s+fin|\s+de\s+[A-Z])")
 
 
@@ -182,7 +225,7 @@ def parse_notaria_edict(text: str) -> dict:
     """Extract notary, causante, the requesting heir, último domicilio, protocol and
     the notary's office from a BOE-N notarial edict. All fields '' when absent."""
     t = _collapse(text)
-    out = {"notary": "", "causante": "", "heir": "", "domicile": "", "protocol": "", "office": ""}
+    out = {"notary": "", "causante": "", "heir": "", "domicile": "", "street": "", "protocol": "", "office": ""}
     if not t:
         return out
     m = _NOT_NOTARY.search(t)
@@ -197,6 +240,7 @@ def parse_notaria_edict(text: str) -> dict:
     m = _NOT_DOMICILE.search(t)
     if m:
         out["domicile"] = m.group(1).strip()
+    out["street"] = parse_domicile_street(t)
     m = _NOT_PROTO.search(t)
     if m:
         out["protocol"] = m.group(1)
@@ -218,6 +262,7 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
     semantics), so it can run every pipeline pass and never clobbers richer data.
     Returns counts. Network-bound (one PDF fetch per lead), so `limit` caps a pass.
     """
+    from nadia_ai.merge import normalize_address
     from nadia_ai.scrapers.boe import extract_pdf_text
 
     conn.row_factory = sqlite3.Row
@@ -263,8 +308,9 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
         heir_added = len(merged_heirs) > len(existing_heirs)
 
         causante_fill = parsed.get("causante", "") if not (lead["causante"] or "").strip() else ""
+        street = parsed.get("street", "") if is_notarial else ""
 
-        if not office and not phone and not heir_added and not causante_fill:
+        if not office and not phone and not heir_added and not causante_fill and not street:
             # Nothing parseable — still mark scanned so we don't refetch forever.
             conn.execute(
                 "UPDATE leads SET contact_source = COALESCE(NULLIF(contact_source,''), ?) WHERE id = ?",
@@ -284,6 +330,8 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
                 contact_source_url = COALESCE(NULLIF(contact_source_url, ''), ?),
                 procedimiento = COALESCE(NULLIF(procedimiento, ''), ?),
                 causante = COALESCE(NULLIF(causante, ''), ?),
+                direccion = COALESCE(NULLIF(direccion, ''), ?),
+                address_norm = COALESCE(NULLIF(address_norm, ''), ?),
                 heir_names_json = ?,
                 heir_name = COALESCE(NULLIF(heir_name, ''), ?),
                 last_updated_at = CURRENT_TIMESTAMP
@@ -297,6 +345,8 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
                 url,
                 procedure or "",
                 causante_fill or "",
+                street or "",
+                normalize_address(street) if street else None,
                 json.dumps(merged_heirs),
                 merged_heirs[0] if merged_heirs else "",
                 lead["id"],
@@ -311,6 +361,8 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
             stats["heirs_added"] += 1
         if causante_fill:
             stats["causante_filled"] += 1
+        if street:
+            stats["street"] = stats.get("street", 0) + 1
 
     logger.info(
         "Edict-contact backfill: scanned %d, office %d, phone %d, heirs+ %d, causante+ %d",

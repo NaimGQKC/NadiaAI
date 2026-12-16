@@ -36,7 +36,7 @@ jobs:
       # "Add to PATH") and we use that system interpreter via Git Bash below.
 
       - name: Install dependencies
-        run: pip install -e .
+        run: pip install -e ".[ocr]"
 
       - name: Run pipeline
         shell: powershell   # Windows runner: PowerShell, NOT bash (bash resolves to WSL and breaks)

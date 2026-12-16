@@ -65,7 +65,11 @@ _VIA_SIGLA = {
 # Capture an optional via-type prefix, the street name, and a house number.
 _ADDR_RE = re.compile(
     r"^\s*(?P<via>[A-Za-zÁÉÍÓÚÑáéíóúñ./]+)?\.?\s*"
-    r"(?P<name>.+?)[,\s]+(?:n[ºo.]*\s*)?(?P<num>\d+)",
+    # The house number may be introduced by "nº", "n.º" or spelled out
+    # ("número 32", "núm. 32") — notarial edicts usually spell it out. Without the
+    # spelled-out forms the word leaks into the street name ("SANTANDER, NUMERO")
+    # and Catastro answers "LA VÍA NO EXISTE".
+    r"(?P<name>.+?)[,\s]+(?:(?:n[úu]mero|n[úu]m\.?|n[ºo°.]+)\s*)?(?P<num>\d+)",
     re.IGNORECASE,
 )
 

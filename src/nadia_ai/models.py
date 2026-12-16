@@ -25,6 +25,7 @@ class EdictRecord(BaseModel):
     lugar_nacimiento: str | None = Field(default=None, description="Birth place")
     lugar_fallecimiento: str | None = Field(default=None, description="Death place")
     localidad: str | None = Field(default=None, description="Last domicile city")
+    provincia: str | None = Field(default=None, description="Province (BOE-N index heading)")
     juzgado: str | None = Field(default=None, description="Court or notary handling the case")
     # Phase 2: inheritance capture fields
     date_of_death: str | None = Field(default=None, description="ISO date of death (force-extracted)")

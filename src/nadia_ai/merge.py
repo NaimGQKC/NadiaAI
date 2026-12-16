@@ -215,6 +215,17 @@ def province_for_localidad(localidad: str | None) -> str:
     return _TOWN_TO_PROVINCE.get(base, localidad)
 
 
+def region_for_record(record) -> str:
+    """`region` for a record: a mapped town wins, then the province the source states
+    (BOE-N index headings), else the raw localidad."""
+    loc = getattr(record, "localidad", None) or ""
+    mapped = province_for_localidad(loc)
+    if mapped and mapped != loc:
+        return mapped
+    prov = getattr(record, "provincia", None) or ""
+    return prov or mapped
+
+
 # ── Plusvalía Clock ────────────────────────────────────────────────
 
 
@@ -394,6 +405,12 @@ def compute_tier(lead: dict) -> str:
     has_name = bool(lead.get("causante"))
     has_address = bool(lead.get("direccion"))
     days = lead.get("days_since_death")
+
+    # Business-transfer / company-register leads (Traspasos, BORME) are not deceased
+    # persons: their "causante" is a listing title, so name+address would wrongly
+    # score them Tier A and inflate the hot count with non-inheritance leads.
+    if sources and all(("traspaso" in s.lower() or "borme" in s.lower()) for s in sources):
+        return "B"
 
     # ITE desfavorable is a capex signal — outreach allowed but Tier B
     is_ite = any("ite" in s.lower() for s in sources)
@@ -759,7 +776,7 @@ def _merge_into_existing(
             dod,
             json.dumps(new_heirs),
             heir_name,
-            province_for_localidad(getattr(record, "localidad", None) or ""),
+            region_for_record(record),
             json.dumps(sources),
             json.dumps(source_urls),
             lead_id,
@@ -822,7 +839,7 @@ def _create_new_lead(
             deadline,
             json.dumps(record.heir_names),
             heir_name,
-            province_for_localidad(getattr(record, "localidad", None) or ""),
+            region_for_record(record),
         ),
     )
     return cursor.lastrowid

@@ -13,10 +13,8 @@ import re
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from io import BytesIO
 
 import requests
-import pdfplumber
 from bs4 import BeautifulSoup
 
 from nadia_ai.models import EdictRecord
@@ -258,14 +256,9 @@ def extract_pdf_text(pdf_url: str) -> str:
                 tag.decompose()
             return soup.get_text(" ", strip=True)
             
-        text_parts = []
-        with pdfplumber.open(BytesIO(response.content)) as pdf:
-            for page in pdf.pages:
-                page_text = page.extract_text()
-                if page_text:
-                    text_parts.append(page_text)
-        
-        full_text = "\n".join(text_parts)
+        from nadia_ai.utils.pdf_text import pdf_bytes_to_text
+
+        full_text = pdf_bytes_to_text(response.content)
         return full_text
     except Exception as e:
         logger.error("Failed to extract text from PDF %s: %s", pdf_url, e)
@@ -597,6 +590,66 @@ NOTARIAL_CAUSANTE_PATTERNS = [
 ]
 
 
+# Cities whose own name contains " de ". The notary heading reads
+# "NOTARÍA DE <NOTARY NAME> DE <CITY>", so splitting on the last " DE " cut these to
+# a fragment ("Gran Canaria", "Los Caballeros") and polluted place-level analysis.
+_MULTI_DE_CITIES = (
+    "las palmas de gran canaria", "ejea de los caballeros", "santiago de compostela",
+    "alcalá de henares", "san sebastián de los reyes", "el puerto de santa maría",
+    "santa cruz de tenerife", "santa cruz de la palma", "jerez de la frontera",
+    "talavera de la reina", "alcalá de guadaíra", "sant boi de llobregat",
+    "cornellà de llobregat", "el prat de llobregat", "l'hospitalet de llobregat",
+    "san lorenzo de el escorial", "villanueva de la serena", "villanueva de la cañada",
+    "san cristóbal de la laguna", "san bartolomé de tirajana", "santa lucía de tirajana",
+    "villafranca de los barros", "santa marta de tormes", "miranda de ebro",
+    "aranda de duero", "medina del campo", "alcázar de san juan", "sanlúcar de barrameda",
+    "arcos de la frontera", "pozuelo de alarcón", "torrejón de ardoz",
+    "san fernando de henares", "las rozas de madrid", "villaviciosa de odón",
+    "valencia de don juan", "cangas de onís", "tarazona de aragón", "sant cugat del vallès",
+    "puerto de la cruz", "los llanos de aridane", "santa maría de cayón",
+    "villa de don fadrique",
+)
+
+
+def _notarial_city(head: str) -> str | None:
+    """City from "<NOTARY NAME> DE <CITY>": known multi-"de" cities first, otherwise the
+    text after the last " de ". None when the heading has no " de " at all."""
+    h = " ".join(head.split())
+    low = h.lower()
+    for city in sorted(_MULTI_DE_CITIES, key=len, reverse=True):
+        if " de " in city and (low == city or low.endswith(" de " + city) or low.endswith(" " + city)):
+            t = re.sub(r"\b(De|Del|La|Los|El|Las)\b", lambda m: m.group(1).lower(), city.title())
+            return t[:1].upper() + t[1:]
+    if " de " not in low:
+        return None
+    return re.split(r"\s+DE\s+", h, flags=re.IGNORECASE)[-1].strip().title() or None
+
+
+def _iter_notarial_items(html: str):
+    """Yield (provincia, <li class="notif"> inner html) from a BOE-N index.
+
+    The index groups notices under h4 section → h5 sub-section → h6 province. Notarial
+    edicts live under h5 "NOTARÍAS"; the h6 gives the province of the notary, which is
+    what a regional client needs (the heading alone often has no usable place)."""
+    token = re.compile(
+        r"<h5[^>]*>(?P<h5>.*?)</h5>|<h6[^>]*>(?P<h6>.*?)</h6>|<li class=\"notif\">(?P<li>.*?)</li>",
+        re.DOTALL | re.IGNORECASE,
+    )
+    section = ""
+    provincia: str | None = None
+    for m in token.finditer(html):
+        if m.group("h5") is not None:
+            section = re.sub(r"<[^>]+>", "", m.group("h5")).strip().upper()
+            provincia = None
+        elif m.group("h6") is not None:
+            provincia = " ".join(re.sub(r"<[^>]+>", "", m.group("h6")).split()).title() or None
+        else:
+            # Without headings (older layout) keep every item; with them, notarial only.
+            if section and "NOTAR" not in section:
+                continue
+            yield provincia, m.group("li")
+
+
 def scrape_notarial_notifications(days: int) -> list[EdictRecord]:
     """Scrape BOE-N daily indexes for notarial heir-declaration announcements."""
     from nadia_ai.utils.names import is_valid_person_name
@@ -617,7 +670,7 @@ def scrape_notarial_notifications(days: int) -> list[EdictRecord]:
             logger.warning("BOE-N index fetch failed for %s: %s", date_path, e)
             continue
 
-        for item_html in re.findall(r'<li class="notif">(.*?)</li>', r.text, re.DOTALL):
+        for provincia, item_html in _iter_notarial_items(r.text):
             title_m = re.search(r"<p>(.*?)</p>", item_html, re.DOTALL)
             id_m = re.search(r"id=(BOE-N-\d+-\d+)", item_html)
             if not (title_m and id_m):
@@ -638,12 +691,9 @@ def scrape_notarial_notifications(days: int) -> list[EdictRecord]:
                     causante = candidate
                     break
 
-            # City = last " DE " segment of the notary heading
-            localidad = None
+            # City = the place at the end of the notary heading ("NOTARÍA DE <NAME> DE <CITY>")
             head_m = re.match(r"NOTAR[ÍI]A\s+DE\s+(.+?)\.", title, re.IGNORECASE)
-            if head_m and " DE " in head_m.group(1).upper():
-                localidad = re.split(r"\s+DE\s+", head_m.group(1), flags=re.IGNORECASE)[-1]
-                localidad = localidad.strip().title()
+            localidad = _notarial_city(head_m.group(1)) if head_m else None
 
             records.append(EdictRecord(
                 source="boe_n",
@@ -653,6 +703,7 @@ def scrape_notarial_notifications(days: int) -> list[EdictRecord]:
                 source_url=f"https://www.boe.es/boe_n/dias/{date_path}/not.php?id={id_m.group(1)}",
                 causante=causante,
                 localidad=localidad,
+                provincia=provincia,
                 juzgado=head_m.group(0).rstrip(".").title() if head_m else None,
             ))
     logger.info("BOE-N notarial: %d records", len(records))
