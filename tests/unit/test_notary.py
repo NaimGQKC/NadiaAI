@@ -246,3 +246,11 @@ def test_date_placeholder_echoed_by_the_model_is_blank():
     record, _ = build_record(NOTICE, data)
 
     assert record["fecha_fallecimiento"] == ""
+
+
+def test_courtesy_title_is_removed_from_the_spouse():
+    widow = deceased(conyuge_vivo="doña Rita Ombrete Luna")
+
+    record, _ = build_record(NOTICE, extracted(causantes=widow))
+
+    assert record["conyuge_vivo"] == "Rita Ombrete Luna"

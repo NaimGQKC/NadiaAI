@@ -199,7 +199,7 @@ def build_record(text: str, data: dict) -> tuple[dict | None, str]:
         address = address if _is_home_address(address, folded) else ""
     elif not set(_words(address)) <= words:
         address = ""
-    spouse = (main.get("conyuge_vivo") or "").strip()
+    spouse = strip_honorific((main.get("conyuge_vivo") or "").strip())
 
     return {
         "causante": "; ".join(c["nombre"] for c in deceased),
