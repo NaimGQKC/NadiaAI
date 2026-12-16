@@ -397,6 +397,23 @@ def email_worklist(xlsx_path: str | Path, summary: dict | None = None) -> bool:
     return True
 
 
+def email_notary_list(xlsx_path: str | Path, new_count: int) -> bool:
+    """Email the notary heir list. Returns False when email is not configured."""
+    path = Path(xlsx_path)
+    if not (SMTP_USER and SMTP_PASSWORD and MAMA_EMAIL and path.exists()):
+        logger.info("SMTP/recipient not configured — list email skipped")
+        return False
+    subject = f"Herederos en Aragón — {new_count} avisos nuevos"
+    body = (
+        "Hola Nadia,\n\nAdjunto la lista actualizada de declaraciones de herederos "
+        "en Aragón. La columna «Nuevo» marca los de hoy.\n\n¡Buen día!"
+    )
+    html_body = "<p>" + body.replace("\n\n", "</p><p>") + "</p>"
+    _send_smtp(MAMA_EMAIL, subject, body, html_body, attachment=path)
+    logger.info("Notary list emailed")
+    return True
+
+
 def send_dev_alert(error_msg: str) -> None:
     """Send a failure alert to the developer."""
     if not DEV_ALERT_EMAIL:
