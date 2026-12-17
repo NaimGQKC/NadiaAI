@@ -135,3 +135,12 @@ def test_causante_id_requires_full_name_match():
 
     txt = "a instancia de don Javier Cosío González, con NIF número 13873600T, de su abuelo, don Javier Cosío Mazón, fallecido"
     assert i(txt, "Javier Cosío Mazón") == ""  # the ID is the requester's
+
+
+def test_death_date_is_the_deceased_not_a_relative():
+    from nadia_ai.utils.edict_parse import parse_death_date
+
+    t = ("relativa al difunto DON AGUSTÍN PÉREZ-LIZANO ROYO, nacido en Zaragoza, el 23 de junio de 1936. "
+         "Que su hijo, DON BORIS PÉREZ, falleció en La Habana, el día 21 de noviembre de 2004, careciendo")
+    assert parse_death_date(t, "Agustín Pérez-Lizano Royo") == ""
+    assert parse_death_date("don Ángel Dieste Lobera, que falleció en Zaragoza el día 17 de septiembre de 2026", "Ángel Dieste Lobera") == "2026-09-17"

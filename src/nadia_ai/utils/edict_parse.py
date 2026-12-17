@@ -210,19 +210,36 @@ _DEATH_DATE = re.compile(
     r"(?i)falleci\w*(?:(?!nacid|protocolo|notar)[^.]){0,160}?\bel\s+(?:d[ií]a\s+)?(\d{1,2})\s+de\s+([a-zñ]+)\s+de\s+(\d{1,2}\.?\d{3}|\d{4})")
 
 
-def parse_death_date(text: str) -> str:
+def parse_death_date(text: str, name: str = "") -> str:
     """ISO date from "falleció … el día 17 de septiembre de 2026" (digits only; the
-    spelled-out "veintinueve de mayo de mil novecientos…" form is left to the LLM)."""
-    m = _DEATH_DATE.search(_collapse(text))
-    if not m:
-        return ""
-    mon = _MONTHS.get(m.group(2).lower())
-    if not mon:
-        return ""
-    try:
-        return f"{int(m.group(3).replace('.', '')):04d}-{mon:02d}-{int(m.group(1)):02d}"
-    except ValueError:
-        return ""
+    spelled-out "veintinueve de mayo de mil novecientos…" form is left to the LLM).
+
+    Edicts also give the death dates of relatives ("su hijo … falleció en La Habana el 21
+    de noviembre de 2004"). With `name`, the search starts at the deceased's name and
+    skips any match that follows "su hijo/hermano/esposa…"; without it the first match
+    is used."""
+    t = _collapse(text)
+    if name:
+        i = t.lower().find(name.split()[0].lower() + " " + name.split()[-1].lower()) if len(name.split()) > 1 else -1
+        if i < 0:
+            nm = re.compile(r"(?i)" + r"[\s-]+".join(re.escape(w) for w in re.split(r"[\s-]+", name.strip())))
+            m0 = nm.search(t)
+            i = m0.start() if m0 else -1
+        if i >= 0:
+            t = t[i:]
+    for m in _DEATH_DATE.finditer(t):
+        before = t[max(0, m.start() - 90) : m.start()]
+        if re.search(r"(?i)\b(?:su|sus)\s+(?:hij[oa]s?|herman[oa]s?|espos[oa]|marido|mujer|padre|madre|c[oó]nyuge)\b|prefallecid|"
+                     r"hermano\s+fallecido", before):
+            continue
+        mon = _MONTHS.get(m.group(2).lower())
+        if not mon:
+            continue
+        try:
+            return f"{int(m.group(3).replace('.', '')):04d}-{mon:02d}-{int(m.group(1)):02d}"
+        except ValueError:
+            continue
+    return ""
 
 
 def parse_causante_body(text: str) -> str:
@@ -381,7 +398,7 @@ def parse_notaria_edict(text: str) -> dict:
         out["causante"] = m.group(1).strip().title()
     if not out["causante"]:
         out["causante"] = parse_causante_body(t)
-    out["death_date"] = parse_death_date(t)
+    out["death_date"] = parse_death_date(t, out["causante"])
     m = _NOT_HEIR.search(t)
     if m and is_valid_person_name(m.group(1).strip().title()):
         out["heir"] = m.group(1).strip().title()
