@@ -170,6 +170,81 @@ _NOT_CAUSANTE = re.compile(
     r"(?i)declaraci[oó]n\s+de\s+herederos\s+ab\s*intestato\s+de\s+"
     r"(?:don |do[ñn]a |d\.\s*|d[ªº]\.\s*)?([A-Za-zñÑáéíóúÁÉÍÓÚ .'-]{5,60}?)[,.]"
 )
+
+# Deceased name, wherever the notary phrases it. The single "declaración de herederos
+# abintestato de <NAME>," pattern above only covers one template, so ~2/3 of notices
+# that DO state the deceased's street came out nameless. Cues seen in real BOE-N:
+#   "relativa al difunto DON TOMAS ORELLANA LOPEZ, con DNI…"
+#   "declaración de herederos AB-INTESTATO de don Ángel Dieste Lobera, que falleció…"
+#   "Herederos Abintestato del finado DON JOSÉ DE LA FUENTE JIMÉNEZ, nacido en…"
+#   "Declaración de Herederos Ab Intestato de Julio Fernández Reyes, con DNI número…"
+#   "Que Doña Silvia De Los Angeles De La Puente Gallardo, nacida en Madrid…"
+_NAME_CHARS = r"[A-Za-zñÑáéíóúÁÉÍÓÚüÜçÇ'.-]+"
+_NAME_RUN = rf"({_NAME_CHARS}(?:\s+(?:de|del|la|las|los|y|i|[A-Za-zñÑáéíóúÁÉÍÓÚüÜçÇ'.-]+)){{1,7}}?)"
+_HON = r"(?:don\s+|do[ñn]a\s+|d\.\s*|d[ªº]\.\s*|dña\.?\s+)?"
+_AFTER = (
+    r"\s*(?:\(|,|;|\.\s|\s(?:con\s+(?:DNI|NIF|D\.N\.I)|titular\s+del|nacid[oa]|hij[oa]\s+de|que\s+falleci|"
+    r"falleci|vecin[oa]|natural\s+de|viud[oa]|solter[oa]|casad[oa]|de\s+estado|en\s+estado)\b)"
+)
+_CAUSANTE_CUES = [
+    re.compile(rf"(?i)\b(?:relativa\s+al?\s+(?:difunt[oa]|causante|finad[oa])|del?\s+(?:difunt[oa]|finad[oa]|causante)|"
+               rf"herederos\s+ab[\s-]*intest(?:ato|ado)\s+(?:de\s+colaterales\s+de|del|de)(?:\s+(?:difunt[oa]|finad[oa]|causante))?|"
+               rf"ab[\s-]*intest(?:ato|ado)\s+(?:de\s+colaterales\s+de|del|de)|declaraci[oó]n\s+de\s+herederos\s+(?:de|del))\s+{_HON}{_NAME_RUN}(?={_AFTER})"),
+    re.compile(rf"(?i)\bque\s+{_HON}{_NAME_RUN}(?=,\s*(?:nacid[oa]|con\s+DNI|hij[oa]))"),
+    # Last resort: an honorific + name followed by birth ("nacido en…"): requesters and
+    # heirs are not introduced with a birthplace, the deceased is. `con DNI` alone is
+    # excluded here because the requesting heir is also written "Don X, con DNI …".
+    re.compile(rf"(?i)\b(?:don|do[ñn]a|dña\.?|d\.)\s+{_NAME_RUN}\s*[,(]?\s*(?=(?:nacid[oa]|falleci\w*)\b)"),
+    # "… ABINTESTATO de su padre DON JULIÁN PEREA MUÑOZ fallecido el …"
+    re.compile(
+        r"(?i)\bde\s+su\s+(?:padre|madre|hij[oa]|espos[oa]|marido|mujer|herman[oa]|t[ií][oa]|"
+        r"sobrin[oa]|abuel[oa]|prim[oa]|pareja|cu[ñn]ad[oa])(?:\s+de\s+doble\s+v[ií]nculo)?\s+"
+        rf"{_HON}{_NAME_RUN}(?=\s*[,(]?\s*(?:falleci|nacid|con\s+DNI|titular|vecin))"
+    ),
+]
+_MONTHS = {m: i for i, m in enumerate(
+    ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+     "septiembre", "octubre", "noviembre", "diciembre"], 1)}
+_MONTHS["setiembre"] = 9
+_DEATH_DATE = re.compile(
+    r"(?i)falleci\w*(?:(?!nacid|protocolo|notar)[^.]){0,160}?\bel\s+(?:d[ií]a\s+)?(\d{1,2})\s+de\s+([a-zñ]+)\s+de\s+(\d{1,2}\.?\d{3}|\d{4})")
+
+
+def parse_death_date(text: str) -> str:
+    """ISO date from "falleció … el día 17 de septiembre de 2026" (digits only; the
+    spelled-out "veintinueve de mayo de mil novecientos…" form is left to the LLM)."""
+    m = _DEATH_DATE.search(_collapse(text))
+    if not m:
+        return ""
+    mon = _MONTHS.get(m.group(2).lower())
+    if not mon:
+        return ""
+    try:
+        return f"{int(m.group(3).replace('.', '')):04d}-{mon:02d}-{int(m.group(1)):02d}"
+    except ValueError:
+        return ""
+
+
+def parse_causante_body(text: str) -> str:
+    """Deceased's name from the body of a notarial edict, '' when no cue matches or the
+    capture doesn't look like a person name."""
+    t = _collapse(text)
+    for pat in _CAUSANTE_CUES:
+        for m in pat.finditer(t):
+            cand = m.group(1).strip(" ,.;")
+            cand = re.sub(r"(?i)\s+titular\b.*$", "", cand)
+            cand = re.sub(r"(?i)\s+(?:yo|notario|que|en|el|la|con|y)$", "", cand)
+            if re.search(r"(?i)\b(?:conformidad|art|art[ií]culo|ley|notar\w*|documento|procedimiento|expediente|protocolo|"
+                         r"herederos|herencia|acta|requerimiento)\b", cand):
+                continue
+            cand = re.sub(r"(?i)^(?:don|do[ñn]a|dña)\.?\s+", "", cand)
+            if cand.isupper() or cand.islower():
+                cand = cand.title()
+            cand = re.sub(r"\b(De|Del|La|Las|Los|Y)\b", lambda x: x.group(1).lower(), cand)
+            if is_valid_person_name(cand):
+                return cand
+    return ""
+
 _NOT_HEIR = re.compile(
     r"(?i)por\s+su\s+\w+\s+(?:don |do[ñn]a |d\.\s*|d[ªº]\.\s*)([A-Za-zñÑáéíóúÁÉÍÓÚ .'-]{5,60}?)\s+se\s+"
 )
@@ -225,7 +300,7 @@ def parse_notaria_edict(text: str) -> dict:
     """Extract notary, causante, the requesting heir, último domicilio, protocol and
     the notary's office from a BOE-N notarial edict. All fields '' when absent."""
     t = _collapse(text)
-    out = {"notary": "", "causante": "", "heir": "", "domicile": "", "street": "", "protocol": "", "office": ""}
+    out = {"notary": "", "causante": "", "heir": "", "domicile": "", "street": "", "protocol": "", "office": "", "death_date": ""}
     if not t:
         return out
     m = _NOT_NOTARY.search(t)
@@ -234,6 +309,9 @@ def parse_notaria_edict(text: str) -> dict:
     m = _NOT_CAUSANTE.search(t)
     if m and is_valid_person_name(m.group(1).strip().title()):
         out["causante"] = m.group(1).strip().title()
+    if not out["causante"]:
+        out["causante"] = parse_causante_body(t)
+    out["death_date"] = parse_death_date(t)
     m = _NOT_HEIR.search(t)
     if m and is_valid_person_name(m.group(1).strip().title()):
         out["heir"] = m.group(1).strip().title()
@@ -262,7 +340,13 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
     semantics), so it can run every pipeline pass and never clobbers richer data.
     Returns counts. Network-bound (one PDF fetch per lead), so `limit` caps a pass.
     """
-    from nadia_ai.merge import normalize_address
+    from nadia_ai.merge import (
+        compute_days_since_death,
+        compute_tier,
+        compute_tax_deadline,
+        compute_urgency_phase,
+        normalize_address,
+    )
     from nadia_ai.scrapers.boe import extract_pdf_text
 
     conn.row_factory = sqlite3.Row
@@ -309,8 +393,10 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
 
         causante_fill = parsed.get("causante", "") if not (lead["causante"] or "").strip() else ""
         street = parsed.get("street", "") if is_notarial else ""
+        death_date = parsed.get("death_date", "") if is_notarial else ""
+        days = compute_days_since_death(death_date) if death_date else None
 
-        if not office and not phone and not heir_added and not causante_fill and not street:
+        if not office and not phone and not heir_added and not causante_fill and not street and not death_date:
             # Nothing parseable — still mark scanned so we don't refetch forever.
             conn.execute(
                 "UPDATE leads SET contact_source = COALESCE(NULLIF(contact_source,''), ?) WHERE id = ?",
@@ -332,6 +418,11 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
                 causante = COALESCE(NULLIF(causante, ''), ?),
                 direccion = COALESCE(NULLIF(direccion, ''), ?),
                 address_norm = COALESCE(NULLIF(address_norm, ''), ?),
+                fecha_fallecimiento = COALESCE(NULLIF(fecha_fallecimiento, ''), ?),
+                date_of_death = COALESCE(NULLIF(date_of_death, ''), ?),
+                days_since_death = COALESCE(days_since_death, ?),
+                urgency_phase = COALESCE(NULLIF(?, ''), urgency_phase),
+                tax_deadline = COALESCE(NULLIF(tax_deadline, ''), NULLIF(?, '')),
                 heir_names_json = ?,
                 heir_name = COALESCE(NULLIF(heir_name, ''), ?),
                 last_updated_at = CURRENT_TIMESTAMP
@@ -347,11 +438,28 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
                 causante_fill or "",
                 street or "",
                 normalize_address(street) if street else None,
+                death_date,
+                death_date,
+                days,
+                compute_urgency_phase(days) if days is not None else "",
+                compute_tax_deadline(death_date) if death_date else "",
                 json.dumps(merged_heirs),
                 merged_heirs[0] if merged_heirs else "",
                 lead["id"],
             ),
         )
+        # The update may have added a name, street or death date, which is exactly what
+        # the tier is computed from, so re-tier (merge only tiers at scrape time).
+        if causante_fill or street or death_date:
+            cur = conn.execute(
+                "SELECT sources, causante, direccion, days_since_death FROM leads WHERE id = ?",
+                (lead["id"],),
+            ).fetchone()
+            if cur:
+                conn.execute(
+                    "UPDATE leads SET tier = ? WHERE id = ?",
+                    (compute_tier(dict(cur)), lead["id"]),
+                )
         conn.commit()
         if office:
             stats["office"] += 1

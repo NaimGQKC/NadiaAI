@@ -73,3 +73,31 @@ def test_ocr_degrades_gracefully(monkeypatch):
     monkeypatch.setattr(pdf_text, "_ocr_unavailable", True)
     assert pdf_text.ocr_pdf_bytes(b"%PDF-1.4 not really") == ""
     assert pdf_text.pdf_bytes_to_text(b"garbage") == ""
+
+
+@pytest.mark.parametrize(
+    "text,name",
+    [
+        ("acta, relativa al difunto DON TOMAS ORELLANA LOPEZ, con DNI número 09364143S, fallecido", "Tomas Orellana Lopez"),
+        ("declaración de herederos AB-INTESTATO de don Ángel Dieste Lobera, que falleció en Zaragoza", "Ángel Dieste Lobera"),
+        ("Herederos Abintestato del finado DON JOSÉ DE LA FUENTE JIMÉNEZ, nacido en Ávila", "José de la Fuente Jiménez"),
+        ("Declaración de Herederos Ab Intestado de Doña Manuela Pérez Cabrerizo, con D.N.I número 27, quién", "Manuela Pérez Cabrerizo"),
+        ("ACTA DE NOTORIEDAD PARA DECLARACIÓN DE HEREDEROS ABINTESTATO de su padre DON JULIÁN PEREA MUÑOZ fallecido el", "Julián Perea Muñoz"),
+        ("abintestato de colaterales de DOÑA FRANCISCA VICTORIA BARRETO MARRERO, autorizado", "Francisca Victoria Barreto Marrero"),
+        ("ab-intestato de conformidad con el art. 56 de la Ley del Notariado, que falleció", ""),
+    ],
+)
+def test_parse_causante_body(text, name):
+    from nadia_ai.utils.edict_parse import parse_causante_body
+
+    assert parse_causante_body(text) == name
+
+
+def test_parse_death_date():
+    from nadia_ai.utils.edict_parse import parse_death_date
+
+    assert parse_death_date("fallecido el día 11 de agosto de 2.026, siendo") == "2026-08-11"
+    assert parse_death_date("que falleció en Zaragoza el día 17 de septiembre de 2026") == "2026-09-17"
+    assert parse_death_date("falleció el 11 de Diciembre de 2025") == "2025-12-11"
+    # birth dates / protocol dates must not be read as the death date
+    assert parse_death_date("nacido el día 3 de diciembre de 1950, protocolo de 2026") == ""
