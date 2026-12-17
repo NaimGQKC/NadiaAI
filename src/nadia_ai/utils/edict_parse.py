@@ -340,24 +340,27 @@ _ID_AFTER_NAME = re.compile(
 
 
 def parse_causante_id(text: str, name: str) -> str:
-    """The deceased's full DNI/NIE when the edict prints it right after their name
-    (about 3% of notices; masked IDs are ignored). Normalised: no dots, dashes or spaces."""
-    if not name:
+    """The deceased's full DNI/NIE when the edict prints it right after their FULL name
+    (masked IDs are ignored). Matching the whole name matters: a requesting relative
+    often shares the first name and a surname ("Javier Cosío González, con NIF …" is
+    the requester of "Javier Cosío Mazón"'s estate). Normalised: no dots/dashes/spaces."""
+    if not name or len(name.split()) < 2:
         return ""
     t = _collapse(text)
-    w = name.split()
-    i = t.lower().find(" ".join(w[:2]).lower()) if len(w) > 1 else -1
-    if i < 0:
-        return ""
-    m = _ID_AFTER_NAME.search(t[i : i + 200])
-    if not m:
-        return ""
-    # Another person introduced between the name and the ID means the ID is theirs.
-    if re.search(r"(?i)\b(?:don|do[ñn]a|requerimiento|instancia|su\s+(?:hij|espos|herman|sobrin|madre|padre))",
-                 t[i + len(name) : i + m.start()]):
-        return ""
-    v = re.sub(r"[\s.\-]", "", m.group(1)).upper()
-    return v if re.fullmatch(r"[XYZ]?\d{7,8}[A-Z]", v) else ""
+    name_re = re.compile(r"(?i)" + r"[\s-]+".join(re.escape(w) for w in re.split(r"[\s-]+", name.strip())))
+    for nm in name_re.finditer(t):
+        window = t[nm.end() : nm.end() + 130]
+        m = _ID_AFTER_NAME.search(window)
+        if not m:
+            continue
+        # Another person introduced between the name and the ID means the ID is theirs.
+        if re.search(r"(?i)\b(?:don|do[ñn]a|requerimiento|instancia|su\s+(?:hij|espos|herman|sobrin|madre|padre|abuel))",
+                     window[: m.start()]):
+            continue
+        v = re.sub(r"[\s.\-]", "", m.group(1)).upper()
+        if re.fullmatch(r"[XYZ]?\d{7,8}[A-Z]", v):
+            return v
+    return ""
 
 
 _NOT_OFFICE = re.compile(r"(?i)despacho\s+profesional\s+sito\s+en\s+(.+?)[,.](?:\s+a\s+fin|\s+de\s+[A-Z])")

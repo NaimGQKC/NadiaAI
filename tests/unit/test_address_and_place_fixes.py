@@ -128,3 +128,10 @@ def test_clean_domicile_city():
     assert c("Logroño (La Rioja)") == "Logroño"
     assert c("esta última localidad") == ""
     assert c("19005 Guadalajara") == "Guadalajara"
+
+
+def test_causante_id_requires_full_name_match():
+    from nadia_ai.utils.edict_parse import parse_causante_id as i
+
+    txt = "a instancia de don Javier Cosío González, con NIF número 13873600T, de su abuelo, don Javier Cosío Mazón, fallecido"
+    assert i(txt, "Javier Cosío Mazón") == ""  # the ID is the requester's
