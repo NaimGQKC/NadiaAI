@@ -101,3 +101,30 @@ def test_parse_death_date():
     assert parse_death_date("falleció el 11 de Diciembre de 2025") == "2025-12-11"
     # birth dates / protocol dates must not be read as the death date
     assert parse_death_date("nacido el día 3 de diciembre de 1950, protocolo de 2026") == ""
+
+
+def test_parse_domicile_unit():
+    from nadia_ai.utils.edict_parse import parse_domicile_unit as u
+
+    assert u("último domicilio en la calle Peña Santa de Enol, nº 6, 8º C, el día") == "8º C"
+    assert u("último domicilio en Oviedo, Calle Bermúdez de Castro, número 76, planta 4ª, puerta E. II.-Que") == "planta 4ª, puerta E"
+    assert u("último domicilio en El Prat, calle Estany de la Murtra, número 2, piso 2º, puerta 2ª, el día 25") == "piso 2º, puerta 2ª"
+    assert u("último domicilio en Zaragoza, en la calle Santander, número 32, falleció") == ""
+
+
+def test_parse_causante_id():
+    from nadia_ai.utils.edict_parse import parse_causante_id as i
+
+    assert i("de Alberto Fernandez Leal, con DNI número 47644029N, quien falleció", "Alberto Fernandez Leal") == "47644029N"
+    assert i("Manuela Pérez Cabrerizo, con D.N.I número 27.869.622-Q, quién", "Manuela Pérez Cabrerizo") == "27869622Q"
+    # masked IDs and IDs that belong to the requester are not returned
+    assert i("Pilar Rodríguez Jiménez, con Documento Nacional de Identidad número ***04K c", "Pilar Rodríguez Jiménez") == ""
+    assert i("Juan Pérez Ruiz, a requerimiento de Doña Ana Gil con DNI 12345678Z", "Juan Pérez Ruiz") == ""
+
+
+def test_clean_domicile_city():
+    from nadia_ai.utils.edict_parse import clean_domicile_city as c
+
+    assert c("Logroño (La Rioja)") == "Logroño"
+    assert c("esta última localidad") == ""
+    assert c("19005 Guadalajara") == "Guadalajara"

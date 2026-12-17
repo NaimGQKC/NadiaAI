@@ -293,6 +293,73 @@ def parse_domicile_street(text: str) -> str:
     return f"{via} {name} {s.group('num')}"
 
 
+
+_UNIT_TOK = (
+    r"(?:planta|piso|puerta|esc(?:alera)?\.?|portal|bloque|bajo|entresuelo|[aá]tico|derecha|izquierda|centro|"
+    r"dcha\.?|izda\.?|\d{1,2}\s?[ºª°o]\.?(?:\s?[A-Za-z]\b)?|\d{1,2}\s?[A-Z]\b|[A-Z]\b|\d{1,3}\b)"
+)
+_UNIT_RUN = re.compile(rf"(?i)^((?:\s*,?\s*(?:{_UNIT_TOK}))+)")
+
+
+def clean_domicile_city(raw: str) -> str:
+    """'Logroño (La Rioja)' -> 'Logroño'; '' for non-places ("esta última localidad")."""
+    c = re.sub(r"\(.*?\)", "", raw or "")
+    c = re.sub(r"(?i)^(?:la\s+poblaci[oó]n\s+de|el\s+t[eé]rmino\s+municipal\s+de|el\s+municipio\s+de|la\s+ciudad\s+de|la\s+localidad\s+de)\s+", "", c)
+    c = re.sub(r"^\d{5}[\s-]*", "", c).strip(" ,.-")
+    if not c or re.search(r"(?i)\b(?:esta|misma|[uú]ltima|localidad|poblaci[oó]n|residencia|calle|avenida|plaza)\b", c):
+        return ""
+    return c
+
+
+def parse_domicile_unit(text: str) -> str:
+    """Floor/door that follows the street number in the last-domicile clause
+    ("planta 4ª, puerta E", "4º piso, puerta 403"). The registry's address search is per
+    unit for flats, so dropping it (as `parse_domicile_street` does) loses information."""
+    t = _collapse(text)
+    m = _DOM_CLAUSE.search(t)
+    if not m:
+        return ""
+    rest = m.group("rest")
+    s = _STREET_NUM.search(rest)
+    if not s:
+        return ""
+    tail = rest[s.end():]
+    # stop at the end of the clause
+    tail = re.split(r"(?i)[.;]\s|\s(?:el\s+d[ií]a|falleci|siendo|con\s+fecha|y\s+que|en\s+estado)\b", tail)[0]
+    u = _UNIT_RUN.match(tail)
+    if not u:
+        return ""
+    unit = re.sub(r"\s+", " ", u.group(1)).strip(" ,")
+    return unit if re.search(r"(?i)(planta|piso|puerta|bajo|[aá]tico|\d\s?[ºª°o]|esc|portal|izq|dch|dcha|derecha|izquierda)", unit) else ""
+
+
+_ID_AFTER_NAME = re.compile(
+    r"(?i)(?:D\.?\s?N\.?\s?I\.?|N\.?\s?I\.?\s?F\.?|Documento\s+Nacional\s+de\s+Identidad)[^\d*]{0,30}?"
+    r"([XYZ]?\d[\d.]{6,10}\s?-?\s?[A-Z])"
+)
+
+
+def parse_causante_id(text: str, name: str) -> str:
+    """The deceased's full DNI/NIE when the edict prints it right after their name
+    (about 3% of notices; masked IDs are ignored). Normalised: no dots, dashes or spaces."""
+    if not name:
+        return ""
+    t = _collapse(text)
+    w = name.split()
+    i = t.lower().find(" ".join(w[:2]).lower()) if len(w) > 1 else -1
+    if i < 0:
+        return ""
+    m = _ID_AFTER_NAME.search(t[i : i + 200])
+    if not m:
+        return ""
+    # Another person introduced between the name and the ID means the ID is theirs.
+    if re.search(r"(?i)\b(?:don|do[ñn]a|requerimiento|instancia|su\s+(?:hij|espos|herman|sobrin|madre|padre))",
+                 t[i + len(name) : i + m.start()]):
+        return ""
+    v = re.sub(r"[\s.\-]", "", m.group(1)).upper()
+    return v if re.fullmatch(r"[XYZ]?\d{7,8}[A-Z]", v) else ""
+
+
 _NOT_OFFICE = re.compile(r"(?i)despacho\s+profesional\s+sito\s+en\s+(.+?)[,.](?:\s+a\s+fin|\s+de\s+[A-Z])")
 
 
@@ -300,7 +367,7 @@ def parse_notaria_edict(text: str) -> dict:
     """Extract notary, causante, the requesting heir, último domicilio, protocol and
     the notary's office from a BOE-N notarial edict. All fields '' when absent."""
     t = _collapse(text)
-    out = {"notary": "", "causante": "", "heir": "", "domicile": "", "street": "", "protocol": "", "office": "", "death_date": ""}
+    out = {"notary": "", "causante": "", "heir": "", "domicile": "", "street": "", "unit": "", "causante_id": "", "protocol": "", "office": "", "death_date": ""}
     if not t:
         return out
     m = _NOT_NOTARY.search(t)
@@ -317,8 +384,10 @@ def parse_notaria_edict(text: str) -> dict:
         out["heir"] = m.group(1).strip().title()
     m = _NOT_DOMICILE.search(t)
     if m:
-        out["domicile"] = m.group(1).strip()
+        out["domicile"] = clean_domicile_city(m.group(1))
     out["street"] = parse_domicile_street(t)
+    out["unit"] = parse_domicile_unit(t) if out["street"] else ""
+    out["causante_id"] = parse_causante_id(t, out["causante"])
     m = _NOT_PROTO.search(t)
     if m:
         out["protocol"] = m.group(1)
@@ -394,9 +463,12 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
         causante_fill = parsed.get("causante", "") if not (lead["causante"] or "").strip() else ""
         street = parsed.get("street", "") if is_notarial else ""
         death_date = parsed.get("death_date", "") if is_notarial else ""
+        unit = parsed.get("unit", "") if is_notarial else ""
+        dom_city = parsed.get("domicile", "") if (is_notarial and street) else ""
+        causante_id = parsed.get("causante_id", "") if is_notarial else ""
         days = compute_days_since_death(death_date) if death_date else None
 
-        if not office and not phone and not heir_added and not causante_fill and not street and not death_date:
+        if not office and not phone and not heir_added and not causante_fill and not street and not death_date and not causante_id:
             # Nothing parseable — still mark scanned so we don't refetch forever.
             conn.execute(
                 "UPDATE leads SET contact_source = COALESCE(NULLIF(contact_source,''), ?) WHERE id = ?",
@@ -416,7 +488,9 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
                 contact_source_url = COALESCE(NULLIF(contact_source_url, ''), ?),
                 procedimiento = COALESCE(NULLIF(procedimiento, ''), ?),
                 causante = COALESCE(NULLIF(causante, ''), ?),
-                direccion = COALESCE(NULLIF(direccion, ''), ?),
+                direccion = COALESCE(NULLIF(direccion, ''), NULLIF(?, '')),
+                nif = COALESCE(NULLIF(nif, ''), NULLIF(?, '')),
+                localidad = COALESCE(NULLIF(?, ''), localidad),
                 address_norm = COALESCE(NULLIF(address_norm, ''), ?),
                 fecha_fallecimiento = COALESCE(NULLIF(fecha_fallecimiento, ''), ?),
                 date_of_death = COALESCE(NULLIF(date_of_death, ''), ?),
@@ -436,7 +510,9 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
                 url,
                 procedure or "",
                 causante_fill or "",
-                street or "",
+                (f"{street}, {unit}" if unit else street) or "",
+                causante_id,
+                dom_city,
                 normalize_address(street) if street else None,
                 death_date,
                 death_date,
