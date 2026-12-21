@@ -16,6 +16,7 @@ import unicodedata
 from datetime import UTC, datetime
 
 from nadia_ai.models import EdictRecord
+from nadia_ai.utils.geo import resolve_province
 from nadia_ai.utils.names import is_valid_person_name
 
 logger = logging.getLogger("nadia_ai.merge")
@@ -216,14 +217,18 @@ def province_for_localidad(localidad: str | None) -> str:
 
 
 def region_for_record(record) -> str:
-    """`region` for a record: a mapped town wins, then the province the source states
-    (BOE-N index headings), else the raw localidad."""
+    """`region` for a record, always a province when one can be determined: the
+    municipality/barrio resolved to its province (``utils.geo``, INE data; the stated
+    province disambiguates names shared by several provinces), then the province the
+    source states (BOE-N index headings), else the raw localidad."""
     loc = getattr(record, "localidad", None) or ""
-    mapped = province_for_localidad(loc)
-    if mapped and mapped != loc:
-        return mapped
     prov = getattr(record, "provincia", None) or ""
-    return prov or mapped
+    town_province = resolve_province(loc, hint=prov)
+    if town_province:
+        return town_province
+    if prov:
+        return resolve_province(prov) or prov
+    return province_for_localidad(loc)
 
 
 # ── Plusvalía Clock ────────────────────────────────────────────────
@@ -491,6 +496,13 @@ _LEADS_MIGRATIONS = [
     ("contact_enriched_at", "ALTER TABLE leads ADD COLUMN contact_enriched_at TEXT DEFAULT ''"),
     # Edict-window clock (publication-driven legal claim window; see below)
     ("edict_window_days", "ALTER TABLE leads ADD COLUMN edict_window_days INTEGER"),
+    # Postal code of the street direccion (utils/postal.py) — the property-registry
+    # nota simple by address needs street + number + CP + municipality.
+    ("codigo_postal", "ALTER TABLE leads ADD COLUMN codigo_postal TEXT DEFAULT ''"),
+    ("cp_confidence", "ALTER TABLE leads ADD COLUMN cp_confidence TEXT DEFAULT ''"),
+    # Failed document fetches by the edict backfill (utils/edict_parse.py); a lead is
+    # parked after 3 so permanent failures can't starve the per-run cap.
+    ("edict_parse_attempts", "ALTER TABLE leads ADD COLUMN edict_parse_attempts INTEGER DEFAULT 0"),
 ]
 
 

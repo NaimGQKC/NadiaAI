@@ -63,7 +63,10 @@ def test_iter_notarial_items_tracks_province_and_skips_other_sections():
 def test_region_for_record_prefers_mapped_town_then_province():
     assert region_for_record(SimpleNamespace(localidad="Calatayud", provincia=None)) == "Zaragoza"
     assert region_for_record(SimpleNamespace(localidad="Telde", provincia="Las Palmas")) == "Las Palmas"
-    assert region_for_record(SimpleNamespace(localidad="Telde", provincia=None)) == "Telde"
+    # municipality resolves to its province even without a stated one …
+    assert region_for_record(SimpleNamespace(localidad="Telde", provincia=None)) == "Las Palmas"
+    # … and a locality nobody knows keeps its own name (no regression)
+    assert region_for_record(SimpleNamespace(localidad="Xyzzyville", provincia=None)) == "Xyzzyville"
 
 
 def test_ocr_degrades_gracefully(monkeypatch):
@@ -78,7 +81,7 @@ def test_ocr_degrades_gracefully(monkeypatch):
 @pytest.mark.parametrize(
     "text,name",
     [
-        ("acta, relativa al difunto DON TOMAS ORELLANA LOPEZ, con DNI número 09364143S, fallecido", "Tomas Orellana Lopez"),
+        ("acta, relativa al difunto DON TOMAS ORELLANA LOPEZ, con DNI número 11111111H, fallecido", "Tomas Orellana Lopez"),
         ("declaración de herederos AB-INTESTATO de don Ángel Dieste Lobera, que falleció en Zaragoza", "Ángel Dieste Lobera"),
         ("Herederos Abintestato del finado DON JOSÉ DE LA FUENTE JIMÉNEZ, nacido en Ávila", "José de la Fuente Jiménez"),
         ("Declaración de Herederos Ab Intestado de Doña Manuela Pérez Cabrerizo, con D.N.I número 27, quién", "Manuela Pérez Cabrerizo"),
@@ -115,8 +118,8 @@ def test_parse_domicile_unit():
 def test_parse_causante_id():
     from nadia_ai.utils.edict_parse import parse_causante_id as i
 
-    assert i("de Alberto Fernandez Leal, con DNI número 47644029N, quien falleció", "Alberto Fernandez Leal") == "47644029N"
-    assert i("Manuela Pérez Cabrerizo, con D.N.I número 27.869.622-Q, quién", "Manuela Pérez Cabrerizo") == "27869622Q"
+    assert i("de Alberto Fernandez Leal, con DNI número 22222222J, quien falleció", "Alberto Fernandez Leal") == "22222222J"
+    assert i("Manuela Pérez Cabrerizo, con D.N.I número 44.444.444-A, quién", "Manuela Pérez Cabrerizo") == "44444444A"
     # masked IDs and IDs that belong to the requester are not returned
     assert i("Pilar Rodríguez Jiménez, con Documento Nacional de Identidad número ***04K c", "Pilar Rodríguez Jiménez") == ""
     assert i("Juan Pérez Ruiz, a requerimiento de Doña Ana Gil con DNI 12345678Z", "Juan Pérez Ruiz") == ""
@@ -133,7 +136,7 @@ def test_clean_domicile_city():
 def test_causante_id_requires_full_name_match():
     from nadia_ai.utils.edict_parse import parse_causante_id as i
 
-    txt = "a instancia de don Javier Cosío González, con NIF número 13873600T, de su abuelo, don Javier Cosío Mazón, fallecido"
+    txt = "a instancia de don Javier Cosío González, con NIF número 33333333P, de su abuelo, don Javier Cosío Mazón, fallecido"
     assert i(txt, "Javier Cosío Mazón") == ""  # the ID is the requester's
 
 

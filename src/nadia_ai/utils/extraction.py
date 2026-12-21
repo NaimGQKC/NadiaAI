@@ -510,12 +510,14 @@ def run_heir_extraction(conn, limit: int = 200, extra_where: str = "", deadline:
                 heir_name = ?,
                 causante = ?,
                 causante_norm = COALESCE(?, causante_norm),
-                direccion = ?,
+                direccion = COALESCE(NULLIF(?, ''), direccion),
                 address_norm = COALESCE(?, address_norm),
                 referencia_catastral = ?,
                 ref_catastral = COALESCE(NULLIF(?, ''), ref_catastral),
-                date_of_death = ?,
-                tier = ?,
+                date_of_death = COALESCE(NULLIF(?, ''), date_of_death),
+                -- never demote a lead the deterministic backfill already made Tier A
+                tier = CASE WHEN tier = 'A' AND ? != 'A' AND COALESCE(direccion, '') != ''
+                            THEN tier ELSE ? END,
                 ai_extraction_done = 1,
                 last_updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
@@ -529,6 +531,7 @@ def run_heir_extraction(conn, limit: int = 200, extra_where: str = "", deadline:
             rc_val,
             rc_val or "",
             death_date,
+            final_tier,
             final_tier,
             lead_id
         ))

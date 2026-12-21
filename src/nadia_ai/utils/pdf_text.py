@@ -45,6 +45,21 @@ def _get_ocr():
     return _ocr_engine
 
 
+def ocr_available() -> bool:
+    """True when scanned PDFs can actually be read (rapidocr + onnxruntime + pypdfium2 +
+    numpy all importable). Callers that would otherwise mark a document "scanned, nothing
+    found" use this to skip it instead, so it is read once OCR is installed."""
+    if _get_ocr() is None:
+        return False
+    try:
+        import numpy  # noqa: F401
+        import pypdfium2  # noqa: F401
+    except Exception as e:
+        logger.warning("OCR unavailable (%s); scanned PDFs will stay unread.", e)
+        return False
+    return True
+
+
 def ocr_pdf_bytes(data: bytes, max_pages: int = _MAX_OCR_PAGES) -> str:
     """OCR a PDF (first `max_pages` pages) → text, lines in reading order. '' on failure."""
     engine = _get_ocr()

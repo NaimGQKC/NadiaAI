@@ -5,6 +5,7 @@ Run with: python -m nadia_ai.dashboard.app
 
 import json
 import logging
+import os
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request
@@ -187,6 +188,8 @@ def update_outcome(lead_id: int):
 
     conn = _get_conn()
     try:
+        if not conn.execute("SELECT 1 FROM leads WHERE id = ?", (lead_id,)).fetchone():
+            return jsonify({"error": f"Unknown lead: {lead_id}"}), 404
         init_outreach_log_schema(conn)
         # record_outcome updates the most-recent outreach row; if none exists yet,
         # open one (idempotent within cooldown) and retry so the click never no-ops.
@@ -256,7 +259,12 @@ def main():
     """Run the dashboard server."""
     logging.basicConfig(level=logging.INFO, format="%(name)s — %(message)s")
     print(f"\n  NadiaAI Dashboard -> http://localhost:{DASHBOARD_PORT}\n")
-    app.run(host="0.0.0.0", port=DASHBOARD_PORT, debug=True)
+    # Local-only by default: the board has write endpoints and no auth.
+    app.run(
+        host=os.environ.get("DASHBOARD_HOST", "127.0.0.1"),
+        port=DASHBOARD_PORT,
+        debug=os.environ.get("DASHBOARD_DEBUG") == "1",
+    )
 
 
 if __name__ == "__main__":

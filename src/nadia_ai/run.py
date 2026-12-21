@@ -218,7 +218,11 @@ def run_pipeline(days: int = 90) -> dict:
         # caps the cumulative time across enrichment steps.
         _backfill_limit = int(os.getenv("BOE_BACKFILL_MAX_PER_RUN", "150"))
         office_stats = (
-            backfill_edict_contacts(conn, limit=_backfill_limit)
+            backfill_edict_contacts(
+                conn,
+                limit=_backfill_limit,
+                deadline=(_t0 + _budget_s) if _budget_s > 0 else None,
+            )
             if _budget_ok("office-contact backfill")
             else {}
         )
@@ -227,6 +231,26 @@ def run_pipeline(days: int = 90) -> dict:
     except Exception as e:
         logger.error("Office-contact backfill failed (non-critical): %s", e)
         summary["errors"].append(f"office_backfill: {e}")
+
+    # Step 7b2b2: Postal-code backfill — street direcciones (mostly parsed from notarial
+    # edicts above) get a código postal + confidence, which the property-registry nota
+    # simple by address needs. CartoCiudad (IGN) with Nominatim fallback, SQLite-cached
+    # (negatives included), never raises. POSTAL_BACKFILL_MAX_PER_RUN caps network
+    # lookups per run (cache hits are free); 0 disables the step.
+    try:
+        from nadia_ai.utils.postal import backfill_postal_codes
+
+        _postal_limit = int(os.getenv("POSTAL_BACKFILL_MAX_PER_RUN", "100"))
+        postal_stats = (
+            backfill_postal_codes(conn, limit=_postal_limit)
+            if _postal_limit > 0 and _budget_ok("postal-code backfill")
+            else {}
+        )
+        summary["postal_codes"] = postal_stats
+        logger.info("Postal-code backfill: %s", postal_stats)
+    except Exception as e:
+        logger.error("Postal-code backfill failed (non-critical): %s", e)
+        summary["errors"].append(f"postal_codes: {e}")
 
     # Step 7b2d: Heraldo heir backfill — fill named family (spouse/children) parsed
     # deterministically from the "Sus apenados" block of Heraldo de Aragón esquelas.
