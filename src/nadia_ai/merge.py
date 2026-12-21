@@ -464,6 +464,9 @@ _LEADS_MIGRATIONS = [
     ("subasta_activa", "ALTER TABLE leads ADD COLUMN subasta_activa TEXT DEFAULT ''"),
     ("obras_recientes", "ALTER TABLE leads ADD COLUMN obras_recientes TEXT DEFAULT ''"),
     ("nif", "ALTER TABLE leads ADD COLUMN nif TEXT DEFAULT ''"),
+    # Version of the notarial-edict parser that last read this lead. Lets the backfill
+    # re-read leads processed by an older, weaker parser exactly once.
+    ("edict_parse_v", "ALTER TABLE leads ADD COLUMN edict_parse_v INTEGER DEFAULT 0"),
     ("valor_tasacion", "ALTER TABLE leads ADD COLUMN valor_tasacion REAL"),
     ("procedimiento", "ALTER TABLE leads ADD COLUMN procedimiento TEXT DEFAULT ''"),
     ("juzgado", "ALTER TABLE leads ADD COLUMN juzgado TEXT DEFAULT ''"),

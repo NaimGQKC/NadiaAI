@@ -380,6 +380,9 @@ def parse_causante_id(text: str, name: str) -> str:
     return ""
 
 
+# Bump when parse_notaria_edict gains fields, so already-processed leads are re-read once.
+EDICT_PARSE_VERSION = 2
+
 _NOT_OFFICE = re.compile(r"(?i)despacho\s+profesional\s+sito\s+en\s+(.+?)[,.](?:\s+a\s+fin|\s+de\s+[A-Z])")
 
 
@@ -441,11 +444,12 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
     conn.row_factory = sqlite3.Row
     # Leads whose office contact hasn't been resolved yet. `contact_source` marks a
     # lead as office-enriched so re-runs skip it.
-    q = """
+    q = f"""
         SELECT id, subsource, causante, heir_name, heir_names_json, source_urls
         FROM leads
         WHERE subsource IN ('BOE-TEJU', 'BOE-N', 'BOE-V.B')
-          AND (contact_source IS NULL OR contact_source NOT IN ('juzgado', 'notaria'))
+          AND (contact_source IS NULL OR contact_source NOT IN ('juzgado', 'notaria')
+               OR (subsource = 'BOE-N' AND COALESCE(edict_parse_v, 0) < {EDICT_PARSE_VERSION}))
           AND source_urls LIKE '%boe.es%'
         ORDER BY first_seen_at DESC
     """
@@ -491,8 +495,9 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
         if not office and not phone and not heir_added and not causante_fill and not street and not death_date and not causante_id:
             # Nothing parseable — still mark scanned so we don't refetch forever.
             conn.execute(
-                "UPDATE leads SET contact_source = COALESCE(NULLIF(contact_source,''), ?) WHERE id = ?",
-                (source, lead["id"]),
+                "UPDATE leads SET contact_source = COALESCE(NULLIF(contact_source,''), ?), "
+                "edict_parse_v = ? WHERE id = ?",
+                (source, EDICT_PARSE_VERSION, lead["id"]),
             )
             conn.commit()
             continue
@@ -504,6 +509,7 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
                 contact_phone = COALESCE(NULLIF(contact_phone, ''), ?),
                 contact_email = COALESCE(NULLIF(contact_email, ''), ?),
                 contact_source = ?,
+                edict_parse_v = ?,
                 contact_confidence = COALESCE(NULLIF(contact_confidence, ''), 'oficina'),
                 contact_source_url = COALESCE(NULLIF(contact_source_url, ''), ?),
                 procedimiento = COALESCE(NULLIF(procedimiento, ''), ?),
@@ -527,6 +533,7 @@ def backfill_edict_contacts(conn: sqlite3.Connection, limit: int | None = None) 
                 phone or "",
                 email or "",
                 source,
+                EDICT_PARSE_VERSION,
                 url,
                 procedure or "",
                 causante_fill or "",
