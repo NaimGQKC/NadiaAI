@@ -154,3 +154,17 @@ All sources are official gazettes published by government bodies for public cons
 | Pipeline runs but no email | Check `MAMA_EMAIL`, `SMTP_USER`, `SMTP_PASSWORD` in `.env` |
 | BOE XML parse error | Check if BOE changed their XML schema; see `scrapers/boe.py` |
 | BORME returns empty | BORME only publishes on business days; weekends/holidays are normal |
+
+## Documentation
+
+Product and pilot documents (measured facts are separated from assumptions in each):
+
+- [`docs/PRODUCT.md`](docs/PRODUCT.md) — what the platform does, lead types, source-by-source table, data-completeness funnel
+- [`docs/DATA_DICTIONARY.md`](docs/DATA_DICTIONARY.md) — every `leads` column with meaning, source and fill rate
+- [`docs/PILOT_PLAYBOOK.md`](docs/PILOT_PLAYBOOK.md) — 12-week pilot plan, registry routes, funnel definitions, go/no-go thresholds
+- [`docs/IMPACT_MODEL.md`](docs/IMPACT_MODEL.md) and [`docs/impact_model.xlsx`](docs/impact_model.xlsx) — scenario model, sensitivity, what is unmeasured
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — pipeline diagram and table list
+- [`docs/GRANT_NOTES.md`](docs/GRANT_NOTES.md) — one-page problem / solution / traction / risks
+
+Existing references: [`docs/contact_methods.md`](docs/contact_methods.md), [`docs/CONVERSION_TRACKING.md`](docs/CONVERSION_TRACKING.md),
+[`docs/METRICS.md`](docs/METRICS.md), [`docs/MULTI_TENANT.md`](docs/MULTI_TENANT.md), [`docs/SETUP_GOOGLE_SHEETS.md`](docs/SETUP_GOOGLE_SHEETS.md).

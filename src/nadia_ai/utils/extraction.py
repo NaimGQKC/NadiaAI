@@ -113,6 +113,24 @@ def _parse_json_response(content: str) -> dict | None:
             return None
 
 
+def _record_llm(resp) -> None:
+    """Feed the run report's LLM call/cost counters (never raises)."""
+    try:
+        from nadia_ai.run_report import record_llm_call
+
+        usage = {}
+        if getattr(resp, "status_code", 0) == 200:
+            usage = (resp.json() or {}).get("usage") or {}
+        record_llm_call(
+            "extraction",
+            ok=getattr(resp, "status_code", 0) == 200,
+            prompt_tokens=usage.get("prompt_tokens", 0),
+            completion_tokens=usage.get("completion_tokens", 0),
+        )
+    except Exception:
+        pass
+
+
 def _extract_via_llm(prompt: str) -> dict | None:
     """Extract via the configured OpenAI-compatible extraction model. Works in CI.
     Returns the raw 5-key dict, or None to defer to regex.
@@ -148,6 +166,7 @@ def _extract_via_llm(prompt: str) -> dict | None:
         }
         try:
             resp = requests.post(EXTRACTION_API_URL, headers=headers, json=payload, timeout=90)
+            _record_llm(resp)
             if resp.status_code == 402:
                 body = resp.text.lower()
                 if "max_tokens" in body:

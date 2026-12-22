@@ -135,8 +135,11 @@ def build_rows(
     resolve: bool = False,
     cache_path: str | None = None,
     network: bool = True,
+    lead_ids: list[int] | None = None,
 ) -> list[list[str]]:
-    """One row per lead. By default only actionable leads (a DNI/NIE or a street)."""
+    """One row per lead. By default only actionable leads (a DNI/NIE or a street).
+
+    ``lead_ids`` restricts the sheet to those leads (the board's selected/filtered rows)."""
     cols = _columns(conn)
     cp_expr = "COALESCE(codigo_postal,'')" if "codigo_postal" in cols else "''"
     conf_expr = "COALESCE(cp_confidence,'')" if "cp_confidence" in cols else "''"
@@ -149,10 +152,14 @@ def build_rows(
         FROM leads
         WHERE COALESCE(subsource,'') NOT IN ('Traspasos','BORME-I')
     """
-    params: list[str] = []
+    params: list = []
     if regions:
         sql += f" AND region IN ({','.join('?' for _ in regions)})"
         params += regions
+    if lead_ids is not None:
+        ids = [int(i) for i in lead_ids]
+        sql += f" AND id IN ({','.join('?' for _ in ids)})"
+        params += ids
     sql += " ORDER BY region, localidad, id"
 
     rows: list[list[str]] = []
@@ -206,7 +213,24 @@ def build_rows(
     return rows
 
 
-def write_sheet(rows: list[list[str]], out: Path) -> Path:
+# Blank columns appended when the sheet doubles as a results form: fill them in and
+# re-import with ``registry_checks.import_results_csv`` (or the board's "Importar").
+RESULT_HEADERS = [
+    "Resultado",
+    "Titular",
+    "Cuota",
+    "Descripción finca",
+    "Coste (€)",
+    "Fecha consulta",
+    "Notas",
+]
+RESULT_CHOICES = ["Titular confirmado", "Otro titular", "Sin propiedad", "No encontrado"]
+
+
+def write_sheet(rows: list[list[str]], out: Path, headers: list[str] | None = None) -> Path:
+    """Write ``rows`` as .xlsx or .csv. ``headers`` defaults to :data:`HEADERS`; pass
+    ``HEADERS + RESULT_HEADERS`` (rows padded with blanks) for a fill-in-and-import sheet."""
+    headers = headers or HEADERS
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.suffix.lower() == ".xlsx":
@@ -217,22 +241,31 @@ def write_sheet(rows: list[list[str]], out: Path) -> Path:
         wb = Workbook()
         ws = wb.active
         ws.title = "Hoja registral"
-        ws.append(HEADERS)
+        ws.append(headers)
         for r in rows:
             ws.append(r)
         for c in ws[1]:
             c.font = Font(bold=True)
         ws.freeze_panes = "A2"
         ws.auto_filter.ref = ws.dimensions
-        for i, h in enumerate(HEADERS, 1):
-            width = max([len(h)] + [len(str(r[i - 1])) for r in rows[:200]]) + 2
+        for i, h in enumerate(headers, 1):
+            width = max([len(h)] + [len(str(r[i - 1])) for r in rows[:200] if i - 1 < len(r)]) + 2
             ws.column_dimensions[get_column_letter(i)].width = min(width, 60)
+        if "Resultado" in headers and rows:
+            from openpyxl.worksheet.datavalidation import DataValidation
+
+            col = get_column_letter(headers.index("Resultado") + 1)
+            dv = DataValidation(
+                type="list", formula1='"' + ",".join(RESULT_CHOICES) + '"', allow_blank=True
+            )
+            ws.add_data_validation(dv)
+            dv.add(f"{col}2:{col}{len(rows) + 1}")
         wb.save(out)
     else:
         # utf-8-sig so Excel opens accents correctly; ';' is Excel's default in es-ES.
         with out.open("w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f, delimiter=";")
-            w.writerow(HEADERS)
+            w.writerow(headers)
             w.writerows(rows)
     return out
 

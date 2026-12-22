@@ -22,6 +22,10 @@ def run_pipeline(days: int = 90) -> dict:
     """Execute the full daily pipeline. Returns a summary dict."""
     start = time.monotonic()
     structured = "--cron" in sys.argv
+    if "--dry-run-email" in sys.argv:  # write the email HTML to logs/email_preview, send nothing
+        import os as _os
+
+        _os.environ["EMAIL_DRY_RUN"] = "1"
     setup_logging(structured=structured)
 
     # Override days from CLI if present
@@ -68,34 +72,35 @@ def run_pipeline(days: int = 90) -> dict:
     # send. Once this budget is spent we skip the remaining *optional* enrichment
     # and go straight to merge/export/deliver (which never depend on it), so a
     # slow BOE day can never again starve delivery. 0 disables the guard.
-    import os
+    from nadia_ai.health import attach_health
+    from nadia_ai.pipeline_guard import PipelineGuard, env_int, run_scrapers
+    from nadia_ai.run_report import RunReport
 
-    _budget_s = int(os.getenv("PIPELINE_SOFT_BUDGET_SECONDS", "1080"))  # 18 min
+    # Soft budget: optional steps are not started once spent (and get it as a
+    # `deadline=` where they support one). Hard budget (default soft+240s): an optional
+    # step still running is interrupted. Core steps (merge, delivery, call-list, email)
+    # are never skipped. Every step is isolated + recorded in the run report.
+    _budget_s = env_int("PIPELINE_SOFT_BUDGET_SECONDS", 1080)  # 18 min
+    _hard_s = env_int("PIPELINE_HARD_BUDGET_SECONDS", -1)
     _t0 = time.monotonic()
-
-    def _budget_ok(step: str) -> bool:
-        if _budget_s <= 0 or (time.monotonic() - _t0) < _budget_s:
-            return True
-        logger.warning(
-            "Time budget (%ds) spent — skipping %s to guarantee delivery", _budget_s, step
-        )
-        return False
+    report = RunReport()
+    report.snapshot_before(conn)
+    guard = PipelineGuard(
+        report, summary, conn=conn, soft_s=_budget_s, hard_s=None if _hard_s < 0 else _hard_s, t0=_t0
+    )
+    report.config = guard.config_snapshot()
+    _budget_ok = guard.budget_ok
 
     # Step 1b: Recompute Plusvalía Clock for all existing leads
-    try:
+    with guard.step("deadlines", error_key="deadlines", optional=False, hard=False) as st:
         from nadia_ai.merge import recompute_all_deadlines, init_leads_schema
 
         init_leads_schema(conn)
         recomputed = recompute_all_deadlines(conn)
         summary["deadlines_recomputed"] = recomputed
         logger.info("Plusvalía Clock: recomputed %d lead deadlines", recomputed)
-    except Exception as e:
-        logger.error("Deadline recomputation failed: %s", e)
-        summary["errors"].append(f"deadlines: {e}")
 
     # Step 2-5: Parallel Scraping
-    import concurrent.futures
-    
     cutoff_date = datetime.now(UTC) - timedelta(days=days)
     
     # Mapping of scraper keys to (module_path, function_name, args)
@@ -107,6 +112,8 @@ def run_pipeline(days: int = 90) -> dict:
         "borme": ("nadia_ai.scrapers.borme", "scrape_borme", {}),
         "esquelas": ("nadia_ai.scrapers.esquelas", "scrape_esquelas", {"since": cutoff_date}),
         "heraldo": ("nadia_ai.scrapers.heraldo", "scrape_heraldo", {"since": cutoff_date}),
+        "dnavarra": ("nadia_ai.scrapers.dnavarra", "scrape_dnavarra", {"since": cutoff_date}),
+        "altoaragon": ("nadia_ai.scrapers.altoaragon", "scrape_altoaragon", {"since": cutoff_date}),
         "defunciones": ("nadia_ai.scrapers.defunciones", "scrape_defunciones", {"since": cutoff_date}),
         "rememori": ("nadia_ai.scrapers.rememori", "scrape_rememori", {"since": cutoff_date}),
         "iesquelas": ("nadia_ai.scrapers.iesquelas", "scrape_iesquelas", {"since": cutoff_date}),
@@ -118,52 +125,37 @@ def run_pipeline(days: int = 90) -> dict:
         "traspasos": ("nadia_ai.scrapers.traspasos", "scrape_traspasos", {"zaragoza_only": not SPAIN_WIDE}),
     }
 
-    all_records = []
-    logger.info("Starting concurrent scrapers (ThreadPoolExecutor)...")
-    
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
-        future_to_key = {}
-        for key, (mod_path, func_name, kwargs) in scrapers_config.items():
-            try:
-                # Dynamic import
-                module = __import__(mod_path, fromlist=[func_name])
-                func = getattr(module, func_name)
-                future = executor.submit(func, **kwargs)
-                future_to_key[future] = key
-            except Exception as e:
-                logger.error("Failed to submit scraper %s: %s", key, e)
-                summary["errors"].append(f"submit_{key}: {e}")
-
-        for future in concurrent.futures.as_completed(future_to_key):
-            key = future_to_key[future]
-            try:
-                records = future.result()
-                all_records.extend(records)
-                summary[f"{key}_new"] = len(records)
-                logger.info("%s: %d new records", key.capitalize(), len(records))
-            except Exception as e:
-                logger.error("%s scraper failed: %s", key.capitalize(), e)
-                summary["errors"].append(f"{key}: {e}")
+    logger.info("Starting concurrent scrapers (isolated, time-boxed)...")
+    _scrape_phase_s = env_int("SCRAPE_PHASE_BUDGET_SECONDS", 720)
+    all_records = run_scrapers(
+        scrapers_config,
+        report,
+        summary,
+        max_workers=env_int("SCRAPER_MAX_WORKERS", 5),
+        per_scraper_timeout_s=env_int("SCRAPER_TIMEOUT_SECONDS", 480),
+        phase_budget_s=min(_scrape_phase_s, _budget_s) if _budget_s > 0 else _scrape_phase_s,
+    )
+    # Persist per-source results NOW: health grading works even if the run dies later.
+    report.persist(conn)
 
     # ── AGGREGATE & PROCESS ────────────────────────────────────────
 
     # Step 6: Enrich via Catastro and persist
-    try:
+    with guard.step("catastro_enrich", error_key="catastro", optional=True, hard=True) as st:
         from nadia_ai.catastro import enrich_and_persist
 
         enriched = enrich_and_persist(conn, all_records)
         summary["enriched"] = enriched
+        st.set(rows_in=len(all_records), rows_out=enriched)
         logger.info("Enriched %d records via Catastro", enriched)
-    except Exception as e:
-        logger.error("Catastro enrichment failed: %s", e)
-        summary["errors"].append(f"catastro: {e}")
 
     # Step 7: Merge leads (dedup, tier classification, Plusvalía Clock)
-    try:
+    with guard.step("merge", error_key="merge", optional=False, hard=False) as st:
         from nadia_ai.merge import merge_leads
 
         merge_stats = merge_leads(conn, all_records)
         summary["leads_created"] = merge_stats["created"]
+        st.set(rows_in=len(all_records), rows_out=merge_stats["created"] + merge_stats["merged"])
         summary["leads_merged"] = merge_stats["merged"]
         summary["leads_skipped"] = merge_stats["skipped"]
         logger.info(
@@ -172,12 +164,9 @@ def run_pipeline(days: int = 90) -> dict:
             merge_stats["merged"],
             merge_stats["skipped"],
         )
-    except Exception as e:
-        logger.error("Lead merge failed: %s", e)
-        summary["errors"].append(f"merge: {e}")
 
     # Step 7b: LLM Heir Extraction (Ollama — optional, graceful degradation)
-    try:
+    with guard.step("heir_extraction", error_key="llm_extraction", optional=True, hard=True) as st:
         from nadia_ai.utils.extraction import run_heir_extraction
 
         # Pass the budget deadline INTO extraction: each lead can cost ~80s on a
@@ -185,38 +174,36 @@ def run_pipeline(days: int = 90) -> dict:
         # deadline itself — checking only before the step (like the others) let it
         # overrun to 30 min in run #54.
         _deadline = (_t0 + _budget_s) if _budget_s > 0 else None
-        extracted = run_heir_extraction(conn, deadline=_deadline) if _budget_ok("heir extraction") else 0
+        extracted = run_heir_extraction(
+            conn, limit=env_int("LLM_EXTRACTION_MAX_PER_RUN", 400), deadline=_deadline
+        ) if _budget_ok("heir extraction") else 0
         summary["heirs_extracted"] = extracted
+        st.set(rows_out=extracted)
         logger.info("LLM heir extraction: %d leads enriched", extracted)
-    except Exception as e:
-        logger.error("LLM extraction failed (non-critical): %s", e)
-        summary["errors"].append(f"llm_extraction: {e}")
 
     # Step 7b2: Resolve street addresses → referencia catastral via Catastro
     # callejero. Only leads with a street number are candidates (most obituary
     # leads are city-only and cannot get an RC). Runs after heir extraction so
     # any address extracted from edict text is included before the obras join.
-    try:
+    with guard.step("rc_resolve", error_key="rc_resolve", optional=True, hard=True) as st:
         from nadia_ai.catastro import resolve_lead_addresses
 
-        rc_resolved = resolve_lead_addresses(conn) if _budget_ok("catastro RC") else 0
+        rc_resolved = resolve_lead_addresses(conn, limit=env_int("CATASTRO_RC_MAX_PER_RUN", 200)) if _budget_ok("catastro RC") else 0
         summary["rc_resolved"] = rc_resolved
+        st.set(rows_out=rc_resolved)
         logger.info("Catastro address→RC: %d leads resolved", rc_resolved)
-    except Exception as e:
-        logger.error("Address→RC resolution failed (non-critical): %s", e)
-        summary["errors"].append(f"rc_resolve: {e}")
 
     # Step 7b2b: Office-contact backfill — fill the handling office (notaría for
     # BOE-N, court for BOE-TEJU/V.B), its phone/email, the procedure number and any
     # named parties straight from the structured edict text. Deterministic (regex,
     # no LLM), idempotent, and free. THIS is the real contact path for inheritance
     # leads; citizen-heir web search (Step 7b3) is ~0% in Spain.
-    try:
+    with guard.step("office_backfill", error_key="office_backfill", optional=True, hard=True) as st:
         from nadia_ai.utils.edict_parse import backfill_edict_contacts
 
         # limit caps a single pass (one BOE PDF fetch per lead); the budget guard
         # caps the cumulative time across enrichment steps.
-        _backfill_limit = int(os.getenv("BOE_BACKFILL_MAX_PER_RUN", "150"))
+        _backfill_limit = env_int("BOE_BACKFILL_MAX_PER_RUN", 400)
         office_stats = (
             backfill_edict_contacts(
                 conn,
@@ -227,77 +214,84 @@ def run_pipeline(days: int = 90) -> dict:
             else {}
         )
         summary["office_contacts"] = office_stats
+        st.set(rows_out=office_stats.get("office", 0), stats=office_stats)
         logger.info("Office-contact backfill: %s", office_stats)
-    except Exception as e:
-        logger.error("Office-contact backfill failed (non-critical): %s", e)
-        summary["errors"].append(f"office_backfill: {e}")
 
     # Step 7b2b2: Postal-code backfill — street direcciones (mostly parsed from notarial
     # edicts above) get a código postal + confidence, which the property-registry nota
     # simple by address needs. CartoCiudad (IGN) with Nominatim fallback, SQLite-cached
     # (negatives included), never raises. POSTAL_BACKFILL_MAX_PER_RUN caps network
     # lookups per run (cache hits are free); 0 disables the step.
-    try:
+    with guard.step("postal_codes", error_key="postal_codes", optional=True, hard=True) as st:
         from nadia_ai.utils.postal import backfill_postal_codes
 
-        _postal_limit = int(os.getenv("POSTAL_BACKFILL_MAX_PER_RUN", "100"))
+        _postal_limit = env_int("POSTAL_BACKFILL_MAX_PER_RUN", 300)
         postal_stats = (
             backfill_postal_codes(conn, limit=_postal_limit)
             if _postal_limit > 0 and _budget_ok("postal-code backfill")
             else {}
         )
         summary["postal_codes"] = postal_stats
+        st.set(rows_out=postal_stats.get("filled", 0), stats=postal_stats)
         logger.info("Postal-code backfill: %s", postal_stats)
-    except Exception as e:
-        logger.error("Postal-code backfill failed (non-critical): %s", e)
-        summary["errors"].append(f"postal_codes: {e}")
 
     # Step 7b2d: Heraldo heir backfill — fill named family (spouse/children) parsed
     # deterministically from the "Sus apenados" block of Heraldo de Aragón esquelas.
     # This is the highest-value LOCAL signal (a death notice that names the heirs).
     # merge already persists these at scrape time; this is the idempotent safety net
     # for any Heraldo lead created without them (e.g. via a cross-source merge).
-    try:
+    with guard.step("heraldo_heirs", error_key="heraldo_heirs", optional=True, hard=True) as st:
         from nadia_ai.scrapers.heraldo import backfill_heraldo_heirs
 
-        heraldo_heirs = backfill_heraldo_heirs(conn)
+        heraldo_heirs = (
+            backfill_heraldo_heirs(conn, limit=env_int("HERALDO_BACKFILL_MAX_PER_RUN", 200))
+            if _budget_ok("heraldo heir backfill")
+            else {}
+        )
         summary["heraldo_heirs"] = heraldo_heirs
+        st.set(stats=heraldo_heirs)
         logger.info("Heraldo heir backfill: %s", heraldo_heirs)
-    except Exception as e:
-        logger.error("Heraldo heir backfill failed (non-critical): %s", e)
-        summary["errors"].append(f"heraldo_heirs: {e}")
+
+    # Step 7b2e: Early-signal linker — join obituary leads to their later BOE-N/Tablón edict
+    # lead (name + municipality/province + death date; ambiguity -> no link; weak links are
+    # stored but never applied). Fills the edict's missing death date/heirs from the obituary
+    # and sets expected_edict_window on obituary leads still waiting for their edict.
+    # Pure SQLite, no network, runs after the edict + Heraldo backfills so both sides are as
+    # complete as they will get.
+    with guard.step("linking", error_key="linking", optional=True, hard=True) as st:
+        from nadia_ai.linking import run_linking
+
+        link_stats = run_linking(conn)
+        summary["linking"] = link_stats
+        logger.info("Early-signal linking: %s", link_stats)
 
     # Step 7b2c: Notaría phone resolution — fill the public phone of the notaría
     # handling each BOE-N declaración (name+city known from the edict, no phone in
     # the text). Unlike heir search this CONVERTS (~100%): notarías are public, so
     # this makes the warmest cohort callable. Citation+format guarded; only touches
     # leads missing a phone, so it's ~12 calls/day in steady state.
-    try:
+    with guard.step("office_phones", error_key="office_phones", optional=True, hard=True) as st:
         from nadia_ai.enrich_contact import resolve_office_phones
 
-        office_phones = resolve_office_phones(conn) if _budget_ok("notaría phone") else 0
+        office_phones = resolve_office_phones(conn, limit=env_int("OFFICE_PHONE_MAX_PER_RUN", 400)) if _budget_ok("notaría phone") else 0
         summary["office_phones"] = office_phones
+        st.set(rows_out=office_phones)
         logger.info("Notaría phone resolution: %d leads got a phone", office_phones)
-    except Exception as e:
-        logger.error("Office-phone resolution failed (non-critical): %s", e)
-        summary["errors"].append(f"office_phones: {e}")
 
     # Step 7b3: Contact discovery — search-native LLM (Perplexity Sonar) turns an
     # heir/causante name + city into a personal contact path. OFF by default
     # (CONTACT_ENRICH_MAX_PER_RUN=0): measured ~0% for citizen heirs in Spain, so it
     # only burns budget. Left wired for a real skip-trace provider or a manual pass.
-    try:
+    with guard.step("contact_enrichment", error_key="contact_enrichment", optional=True, hard=True) as st:
         from nadia_ai.enrich_contact import run_contact_enrichment
 
         contacts = run_contact_enrichment(conn) if _budget_ok("contact discovery") else 0
         summary["contacts_found"] = contacts
+        st.set(rows_out=contacts)
         logger.info("Contact enrichment: %d leads got a contact path", contacts)
-    except Exception as e:
-        logger.error("Contact enrichment failed (non-critical): %s", e)
-        summary["errors"].append(f"contact_enrichment: {e}")
 
     # Step 7c: Enrichment — cross-join subastas and obras data to leads
-    try:
+    with guard.step("enrichment", error_key="enrichment", optional=True, hard=True) as st:
         from nadia_ai.enrichment import (
             enrich_leads_from_obras,
             enrich_leads_from_subastas,
@@ -318,39 +312,35 @@ def run_pipeline(days: int = 90) -> dict:
         summary["subastas_enriched"] = subastas_enriched
         summary["obras_enriched"] = obras_enriched
         logger.info("Enrichment: %d obras matched, %d subastas matched", obras_enriched, subastas_enriched)
-    except Exception as e:
-        logger.error("Enrichment failed (non-critical): %s", e)
-        summary["errors"].append(f"enrichment: {e}")
 
     # Step 7d: Export to Phantombuster (Tier A only)
-    try:
+    with guard.step("phantombuster", error_key="phantombuster", optional=True, hard=True) as st:
         from nadia_ai.export_for_enrichment import run_export
         run_export()
         logger.info("Phantombuster export complete")
-    except Exception as e:
-        logger.error("Phantombuster export failed: %s", e)
-        summary["errors"].append(f"phantombuster: {e}")
 
     # Step 8: Compute today's leads and deliver
-    try:
+    leads: list = []
+    with guard.step("delivery", error_key="delivery", optional=False, hard=False) as st:
         from nadia_ai.delivery import compute_todays_leads, deliver
 
         leads = compute_todays_leads(conn)
         summary["leads_today"] = len(leads)
+        st.set(rows_out=len(leads))
         summary["tier_a"] = sum(1 for l in leads if l.tier == "A")
         summary["tier_b"] = sum(1 for l in leads if l.tier == "B")
         logger.info("Today's leads: %d (A=%d, B=%d)", len(leads), summary["tier_a"], summary["tier_b"])
 
         deliver(leads, summary)
-    except Exception as e:
-        logger.error("Delivery failed: %s", e)
-        summary["errors"].append(f"delivery: {e}")
+
+    # Health verdict BEFORE the email so the digest carries run health + an alert subject.
+    attach_health(conn, report, summary)
 
     # Step 8b: Refresh the agent-facing actionable call-list (exports/*.xlsx).
     # The dashboard is the primary delivery; this is the offline worklist the agent
     # opens — ranked by open legal-deadline + action class. Never break the run.
     if isinstance(conn, sqlite3.Connection):
-        try:
+        with guard.step("call_list", error_key="call_list", optional=False, hard=False) as st:
             from tools.export_call_list import build
 
             xlsx = build()
@@ -360,25 +350,33 @@ def run_pipeline(days: int = 90) -> dict:
             # Email the worklist to Nadia as an attachment (skips silently if
             # SMTP/recipient not configured). The dashboard is the live view;
             # this is the zero-setup copy in her inbox each morning.
-            try:
+            with guard.step("worklist_email", error_key="worklist_email", optional=False, hard=False) as st:
                 from nadia_ai.delivery import email_worklist
 
-                if email_worklist(xlsx, summary):
+                if email_worklist(xlsx, summary, leads=leads):
                     summary["worklist_emailed"] = True
-            except Exception as e:
-                logger.error("Worklist email failed (non-critical): %s", e)
-                summary["errors"].append(f"worklist_email: {e}")
-        except Exception as e:
-            logger.error("Call-list export failed (non-critical): %s", e)
-            summary["errors"].append(f"call_list: {e}")
+
+    # Alert path: if the worklist email did not go out (call-list failed / SMTP error) but the
+    # run is WARN/FAIL, send the health digest alone so a problem is never silent.
+    _alert = (
+        not summary.get("worklist_emailed")
+        and isinstance(conn, sqlite3.Connection)
+        and (attach_health(conn, report, summary) or {}).get("status") in ("WARN", "FAIL")
+    )
+    if _alert:
+        with guard.step("alert_email", optional=False, hard=False):
+            from nadia_ai.delivery import email_run_digest
+
+            if email_run_digest(summary, leads):
+                summary["alert_emailed"] = True
 
     # Step 8c: FSBO ("venta por particular") feed — scrape pisos.com ONCE and write
     # the FSBO call-list, then hand the same listings to the outreach pack (8d) so
     # the owner-phone scrape isn't repeated. Standalone product (NOT merged into the
     # inheritance DB); never break the run.
     fsbo_leads: list = []
-    if isinstance(conn, sqlite3.Connection):
-        try:
+    if isinstance(conn, sqlite3.Connection) and _budget_ok("FSBO feed"):
+        with guard.step("fsbo", error_key="fsbo", optional=True, hard=True) as st:
             from nadia_ai.config import FSBO_LOCALIDADES
             from nadia_ai.scrapers.fsbo import scrape_fsbo
             from tools.fsbo_export import build as build_fsbo
@@ -389,23 +387,17 @@ def run_pipeline(days: int = 90) -> dict:
             summary["fsbo_with_phone"] = sum(1 for x in fsbo_leads if x.get("phone"))
             logger.info("FSBO feed: %d listings (%d w/ phone) -> %s",
                         len(fsbo_leads), summary["fsbo_with_phone"], fsbo_xlsx)
-        except Exception as e:
-            logger.error("FSBO feed failed (non-critical): %s", e)
-            summary["errors"].append(f"fsbo: {e}")
 
     # Step 8d: Outreach pack — per-lead, channel-appropriate Spanish copy (FSBO call
     # scripts + inheritance/obituary letters). Deterministic by default (free, no
     # LLM); reuses the Step-8c FSBO listings. The agent's ready-to-send morning pack.
-    if isinstance(conn, sqlite3.Connection):
-        try:
+    if isinstance(conn, sqlite3.Connection) and _budget_ok("outreach pack"):
+        with guard.step("outreach", error_key="outreach", optional=True, hard=True) as st:
             from tools.generate_outreach import build as build_outreach
 
             outreach_xlsx = build_outreach(fsbo_leads=fsbo_leads, use_llm=False)
             summary["outreach_export"] = outreach_xlsx
             logger.info("Outreach pack -> %s", outreach_xlsx)
-        except Exception as e:
-            logger.error("Outreach pack failed (non-critical): %s", e)
-            summary["errors"].append(f"outreach: {e}")
 
     elapsed = time.monotonic() - start
     summary["elapsed_seconds"] = round(elapsed, 2)
@@ -415,6 +407,21 @@ def run_pipeline(days: int = 90) -> dict:
         summary["leads_today"],
         len(summary["errors"]),
     )
+
+    # Final run report: new leads by tier/source, backfill deltas, LLM cost, health verdict.
+    # Stored in the run_reports table (history for `python -m nadia_ai.health`) and as a
+    # JSON artifact (logs/run_report_*.json). Counts only — no personal data.
+    try:
+        report.finalize(conn, summary, elapsed_s=elapsed)
+        summary["new_leads_by_tier"] = report.new_leads.get("by_tier", {})
+        attach_health(conn, report, summary)
+        if isinstance(conn, sqlite3.Connection):
+            summary["run_report"] = str(report.write_json() or "")
+            logger.info(
+                "Run report %s: health=%s", report.run_id, (summary.get("health") or {}).get("status")
+            )
+    except Exception as e:
+        logger.error("Run report failed (non-critical): %s", e)
 
     # Persist the summary so per-scraper counts and errors survive the run.
     # Scrapers that silently yield 0 records are invisible otherwise.

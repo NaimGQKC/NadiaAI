@@ -102,6 +102,9 @@ def _search_via_perplexity(prompt: str) -> tuple[dict, list[str]] | None:
             },
             timeout=40,
         )
+        from nadia_ai.run_report import record_llm_call
+
+        record_llm_call("perplexity", ok=resp.status_code == 200)
         resp.raise_for_status()
         body = resp.json()
         content = body["choices"][0]["message"]["content"]

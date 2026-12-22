@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ d.causante or "Lead " ~ d.id }} — Ficha NadiaAI</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/dossier.css">
+</head>
+<body class="dossier-page">
+<div class="dossier-wrap" id="dossier" data-lead="{{ d.id }}">
+
+    <nav class="topbar">
+        <a class="btn" href="/">← Tablero</a>
+        <span class="topbar-spacer"></span>
+        <a class="btn" href="/lead/{{ d.id }}/ficha" target="_blank" rel="noopener">🖨 Ficha imprimible</a>
+        <a class="btn" href="/registro/hoja?ids={{ d.id }}&todos=1&fmt=xlsx">📄 Hoja de registro</a>
+    </nav>
+
+    <div id="sec-status">
+        <header class="lead-head">
+            <div>
+                <h1>{{ d.causante or "Sin nombre" }}</h1>
+                <div class="lead-sub">
+                    <span class="badge badge-tier-{{ d.tier|lower }}">Tier {{ d.tier }}</span>
+                    {% for s in d.sources %}<span class="source-tag">{{ s }}</span>{% endfor %}
+                    {% if d.address.municipality %}<span class="source-tag">{{ d.address.municipality }}{% if d.address.province and d.address.province != d.address.municipality %} · {{ d.address.province }}{% endif %}</span>{% endif %}
+                    <span class="muted">Lead #{{ d.id }}</span>
+                </div>
+            </div>
+            <div class="chips">
+                <div class="chip tone-{{ d.death.phase_tone }}">
+                    <span class="chip-label">Fallecido</span>
+                    <span class="chip-value">{% if d.death.days_since is not none %}hace {{ d.death.days_since }} días{% else %}fecha desconocida{% endif %}</span>
+                    <span class="chip-sub">{{ d.death.date or "—" }}</span>
+                </div>
+                <div class="chip tone-{{ d.death.phase_tone }}" title="{{ d.death.phase_advice }}">
+                    <span class="chip-label">Fase</span>
+                    <span class="chip-value">{{ d.death.phase_label }}</span>
+                </div>
+                <div class="chip tone-{{ d.death.deadline_state or 'muted' }}">
+                    <span class="chip-label">Límite fiscal (180 d)</span>
+                    <span class="chip-value">{{ d.death.tax_deadline or "—" }}</span>
+                    <span class="chip-sub">
+                        {% if d.death.days_to_deadline is none %}sin fecha de fallecimiento
+                        {% elif d.death.days_to_deadline < 0 %}vencido hace {{ -d.death.days_to_deadline }} días
+                        {% elif d.death.days_to_deadline == 0 %}vence hoy
+                        {% else %}quedan {{ d.death.days_to_deadline }} días{% endif %}
+                    </span>
+                </div>
+                <div class="chip tone-{{ {'owner_confirmed':'ok','owner_other':'bad','no_property':'bad','not_found':'warn'}.get(d.registry.status, 'muted') }}">
+                    <span class="chip-label">Titularidad</span>
+                    <span class="chip-value">{{ d.registry.status_label }}</span>
+                    <span class="chip-sub">{{ d.registry.checks|length }} comprobación(es)</span>
+                </div>
+            </div>
+        </header>
+        <div class="next-step tone-{{ d.next_step.tone }}"><strong>Siguiente paso:</strong> {{ d.next_step.text }}{% if d.death.phase_advice and d.next_step.tone in ("info", "warn") %} <span class="muted">· {{ d.death.phase_advice }}</span>{% endif %}</div>
+    </div>
+
+    <div class="grid">
+        <div class="col-main">
+
+            <section class="card" id="route-card">
+                <h2>Ruta registral recomendada</h2>
+                <p class="route-text"><strong>{{ d.route.text }}</strong></p>
+                <p class="hint">Campos para el formulario de nota simple del Registro de la Propiedad. Pulsa «Copiar» en cada uno y pégalo en la web (comprueba los nombres de campo, pueden variar). Requiere indicar interés legítimo.</p>
+
+                <h3>{{ d.route.primary.title }}</h3>
+                <div class="fields" data-fields="primary">
+                {% for f in d.route.primary.fields %}
+                    <div class="field-row{% if f.missing %} is-missing{% endif %}">
+                        <span class="field-label">{{ f.label }}</span>
+                        <span class="field-value">{% if f.value %}{{ f.value }}{% else %}— falta —{% endif %}</span>
+                        <span class="field-hint">{{ f.hint }}</span>
+                        <button type="button" class="copy-btn" data-copy="{{ f.value }}" {% if f.missing %}disabled{% endif %}>Copiar</button>
+                    </div>
+                {% endfor %}
+                </div>
+                {% if d.route.missing %}<p class="warn-line">Faltan: {{ d.route.missing|join(", ") }}. Pídelos a la notaría antes de pagar la nota.</p>{% endif %}
+
+                {% if d.route.alternative %}
+                <details class="alt">
+                    <summary>{{ d.route.alternative.title }}</summary>
+                    <div class="fields">
+                    {% for f in d.route.alternative.fields %}
+                        <div class="field-row{% if f.missing %} is-missing{% endif %}">
+                            <span class="field-label">{{ f.label }}</span>
+                            <span class="field-value">{% if f.value %}{{ f.value }}{% else %}— falta —{% endif %}</span>
+                            <span class="field-hint">{{ f.hint }}</span>
+                            <button type="button" class="copy-btn" data-copy="{{ f.value }}" {% if f.missing %}disabled{% endif %}>Copiar</button>
+                        </div>
+                    {% endfor %}
+                    </div>
+                </details>
+                {% endif %}
+            </section>
+
+            <section class="card" id="registry-form-card">
+                <h2>Registrar resultado de la nota simple</h2>
+                <form id="reg-form" autocomplete="off"
+                      data-causante="{{ d.registry.causante }}">
+                    <div class="result-choices" role="radiogroup" aria-label="Resultado">
+                        {% for code, label in d.registry.results %}
+                        <label class="choice choice-{{ code }}">
+                            <input type="radio" name="result" value="{{ code }}">
+                            <span>{{ label }}</span>
+                        </label>
+                        {% endfor %}
+                    </div>
+                    <div class="form-grid owner-only" hidden>
+                        <label>Titular registral
+                            <input type="text" name="owner_name" placeholder="Nombre del titular según el Registro">
+                        </label>
+                        <label>Cuota
+                            <input type="text" name="share" placeholder="100% · 1/2 · usufructo…">
+                        </label>
+                        <label class="span-2">Descripción de la finca
+                            <input type="text" name="property_description" placeholder="Vivienda 3ºB, plaza de garaje…">
+                        </label>
+                    </div>
+                    <div class="form-grid">
+                        <label>Ref. catastral
+                            <input type="text" name="referencia_catastral" value="{{ d.registry.default_rc }}">
+                        </label>
+                        <label>Vía
+                            <select name="route">
+                                {% for code, label in d.registry.routes %}
+                                <option value="{{ code }}" {% if code == d.registry.default_route %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                        </label>
+                        <label>Coste (€)
+                            <input type="text" inputmode="decimal" name="cost_eur" value="{{ d.registry.default_cost }}">
+                        </label>
+                        <label>Notas
+                            <input type="text" name="notes" placeholder="Opcional">
+                        </label>
+                    </div>
+                    <div class="form-actions">
+                        <button type="submit" class="btn btn-primary">Guardar resultado</button>
+                        <span class="form-status" id="reg-status" role="status"></span>
+                    </div>
+                </form>
+            </section>
+
+            <section class="card">
+                <h2>Datos completos <span class="muted">({{ d.completeness.ok }} de {{ d.completeness.total }} obligatorios)</span></h2>
+                <div class="meter" aria-hidden="true"><span style="width: {{ (100 * d.completeness.ok / d.completeness.total)|round|int if d.completeness.total else 0 }}%"></span></div>
+                <ul class="checklist">
+                {% for i in d.completeness.rows %}
+                    <li class="{{ 'ok' if i.ok else 'ko' }}">
+                        <span class="mark">{{ '✓' if i.ok else ('✗' if i.required else '○') }}</span>
+                        <span class="cl-label">{{ i.label }}{% if not i.required %} <span class="muted">(opcional)</span>{% endif %}</span>
+                        {% if i.hint %}<span class="cl-hint">{{ i.hint }}</span>{% endif %}
+                    </li>
+                {% endfor %}
+                </ul>
+            </section>
+        </div>
+
+        <div class="col-side">
+            <section class="card">
+                <h2>Fallecido y herederos</h2>
+                <dl class="facts">
+                    <dt>Causante</dt><dd>{{ d.causante or "—" }}</dd>
+                    <dt>DNI / NIE</dt><dd>{{ d.nif or "—" }}</dd>
+                    <dt>Fallecimiento</dt><dd>{{ d.death.date or "—" }}{% if d.death.days_since is not none %} · {{ d.death.days_since }} días{% endif %}{% if d.death.place %} · {{ d.death.place }}{% endif %}</dd>
+                    <dt>Herederos</dt>
+                    <dd>{% if d.heirs %}<ul class="plain">{% for h in d.heirs %}<li>{{ h }}</li>{% endfor %}</ul>{% else %}—{% endif %}</dd>
+                    <dt>Edicto</dt>
+                    <dd>{% if d.edict_url %}<a href="{{ d.edict_url }}" target="_blank" rel="noopener">Abrir edicto ↗</a>{% else %}—{% endif %}
+                        {% for l in d.source_links if l.url != d.edict_url %}<br><a href="{{ l.url }}" target="_blank" rel="noopener">{{ l.label }} ↗</a>{% endfor %}</dd>
+                </dl>
+            </section>
+
+            <section class="card">
+                <h2>{{ d.contact.kind }}</h2>
+                <dl class="facts">
+                    <dt>Oficina</dt><dd>{{ d.contact.office or "—" }}</dd>
+                    <dt>Teléfono</dt>
+                    <dd>{% if d.contact.phone %}<a href="tel:{{ d.contact.phone_href }}">{{ d.contact.phone }}</a> <button type="button" class="copy-btn" data-copy="{{ d.contact.phone }}">Copiar</button>{% else %}<span class="muted">sin teléfono</span>{% endif %}</dd>
+                    <dt>Email</dt>
+                    <dd>{% if d.contact.email %}<a href="mailto:{{ d.contact.email }}">{{ d.contact.email }}</a> <button type="button" class="copy-btn" data-copy="{{ d.contact.email }}">Copiar</button>{% else %}<span class="muted">sin email</span>{% endif %}</dd>
+                </dl>
+                {% if not d.contact.phone and not d.contact.email %}
+                <p class="hint">El edicto no publica contacto: busca la {{ d.contact.kind|lower }} por nombre{% if d.address.municipality %} en {{ d.address.municipality }}{% endif %}.</p>
+                {% endif %}
+            </section>
+
+            <section class="card">
+                <h2>Dirección</h2>
+                <dl class="facts">
+                    <dt>Texto original</dt><dd>{{ d.address.raw or "—" }}</dd>
+                    <dt>Calle</dt><dd>{{ d.address.street or "—" }}</dd>
+                    <dt>Número</dt><dd>{{ d.address.number or "—" }}</dd>
+                    <dt>Piso / puerta</dt><dd>{{ d.address.unit or "—" }}</dd>
+                    <dt>Código postal</dt>
+                    <dd>{{ d.address.postal_code or "—" }}
+                        {% if d.address.cp_confidence_label %}<span class="source-tag">{{ d.address.cp_confidence_label }}</span>{% elif d.address.postal_code %}<span class="source-tag">confianza desconocida</span>{% endif %}</dd>
+                    <dt>Municipio</dt><dd>{{ d.address.municipality or "—" }}</dd>
+                    <dt>Provincia</dt><dd>{{ d.address.province or "—" }}</dd>
+                    <dt>Ref. catastral</dt><dd>{{ d.referencia_catastral or "—" }}</dd>
+                </dl>
+                {% if d.address.raw and not d.address.parsed %}<p class="warn-line">El texto no parece una calle con número: no sirve para buscar la finca.</p>{% endif %}
+            </section>
+
+            <section class="card">
+                <h2>Resultado del contacto</h2>
+                <div class="outcome-bar" data-lead="{{ d.id }}">
+                    <button type="button" class="oc-btn" data-outcome="no_answer">Sin respuesta</button>
+                    <button type="button" class="oc-btn oc-good" data-outcome="interested">Interesado</button>
+                    <button type="button" class="oc-btn oc-good" data-outcome="listed">Captado</button>
+                    <button type="button" class="oc-btn oc-bad" data-outcome="not_interested">No interesado</button>
+                    <button type="button" class="oc-btn oc-bad" data-outcome="opted_out">No contactar</button>
+                    <span class="oc-status" id="oc-status" role="status"></span>
+                </div>
+                <label class="notes-label">Notas del agente
+                    <textarea id="notes" rows="3" placeholder="Llamadas, acuerdos, sensaciones…">{{ d.notas }}</textarea>
+                </label>
+                <div class="form-actions">
+                    <button type="button" class="btn" id="save-notes">Guardar notas</button>
+                    <span class="form-status" id="notes-status" role="status"></span>
+                </div>
+            </section>
+        </div>
+    </div>
+
+    <div class="grid grid-even">
+        <section class="card" id="sec-timeline">
+            <h2>Cronología</h2>
+            {% if d.timeline %}
+            <ol class="timeline">
+                {% for e in d.timeline %}
+                <li class="tl-{{ e.kind }}{% if e.future %} future{% endif %}">
+                    <span class="tl-date">{{ e.date }}</span>
+                    <span class="tl-body"><strong>{{ e.label }}</strong>{% if e.detail %} <span class="muted">— {{ e.detail }}</span>{% endif %}{% if e.url %} <a href="{{ e.url }}" target="_blank" rel="noopener">↗</a>{% endif %}</span>
+                </li>
+                {% endfor %}
+            </ol>
+            {% else %}<p class="muted">Sin eventos con fecha.</p>{% endif %}
+        </section>
+
+        <div>
+            <section class="card" id="sec-registry-history">
+                <h2>Historial registral</h2>
+                {% if d.registry.checks %}
+                <div class="tbl-wrap"><table class="mini">
+                    <thead><tr><th>Fecha</th><th>Vía</th><th>Resultado</th><th>Titular · cuota</th><th>€</th><th></th></tr></thead>
+                    <tbody>
+                    {% for c in d.registry.checks %}
+                        <tr>
+                            <td>{{ c.when }}</td>
+                            <td>{{ c.route_label }}</td>
+                            <td><span class="res res-{{ c.result }}">{{ c.result_label }}</span></td>
+                            <td>{{ c.owner_name }}{% if c.share %} · {{ c.share }}{% endif %}{% if c.property_description %}<br><span class="muted">{{ c.property_description }}</span>{% endif %}{% if c.notes %}<br><span class="muted">{{ c.notes }}</span>{% endif %}</td>
+                            <td>{{ '%.2f'|format(c.cost_eur) if c.cost_eur is not none else '—' }}</td>
+                            <td><button type="button" class="link-btn del-check" data-id="{{ c.id }}" title="Borrar esta comprobación">deshacer</button></td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table></div>
+                {% else %}<p class="muted">Aún no se ha pedido ninguna nota simple.</p>{% endif %}
+            </section>
+
+            <section class="card" id="sec-outreach-history">
+                <h2>Historial de contacto</h2>
+                {% if d.outreach %}
+                <div class="tbl-wrap"><table class="mini">
+                    <thead><tr><th>Fecha</th><th>Canal</th><th>Resultado</th><th>Notas</th></tr></thead>
+                    <tbody>
+                    {% for o in d.outreach %}
+                        <tr>
+                            <td>{{ o.when }}</td>
+                            <td>{{ o.channel }}</td>
+                            <td>{{ o.outcome_label }}{% if o.outcome_when %}<br><span class="muted">{{ o.outcome_when }}</span>{% endif %}</td>
+                            <td>{{ o.notes }}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table></div>
+                {% else %}<p class="muted">Sin contactos registrados. Marca un resultado arriba al llamar.</p>{% endif %}
+            </section>
+        </div>
+    </div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/static/dossier.js"></script>
+</body>
+</html>

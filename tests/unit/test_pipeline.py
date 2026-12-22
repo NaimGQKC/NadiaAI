@@ -1,8 +1,41 @@
 """Tests for the pipeline orchestrator."""
 
+import json
+import sqlite3
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from nadia_ai.run import run_pipeline
+
+
+def _scraper_targets() -> list[str]:
+    """Every ``scrape_*`` function of every scraper module (new scrapers are picked up)."""
+    import importlib
+    import pkgutil
+
+    import nadia_ai.scrapers as pkg
+
+    targets = []
+    for mod in pkgutil.iter_modules(pkg.__path__):
+        m = importlib.import_module(f"nadia_ai.scrapers.{mod.name}")
+        targets += [
+            f"nadia_ai.scrapers.{mod.name}.{n}"
+            for n in dir(m)
+            if n.startswith("scrape_") and getattr(getattr(m, n), "__module__", "") == m.__name__
+        ]
+    return targets
+
+
+@pytest.fixture(autouse=True)
+def _no_network_scrapers():
+    """Keep these tests hermetic: every scraper returns [] unless a test overrides it."""
+    patches = [patch(t, return_value=[]) for t in _scraper_targets()]
+    for p in patches:
+        p.start()
+    yield
+    for p in patches:
+        p.stop()
 
 
 class TestRunPipeline:
@@ -134,3 +167,99 @@ class TestDeliver:
         mock_sheets.assert_not_called()
         mock_email.assert_not_called()
         assert summary["errors"] == []
+
+
+class TestRunReportIntegration:
+    """Full run against a real SQLite file: report + health + isolation, no network."""
+
+    def _patches(self, tmp_path, scrapers=None):
+        from nadia_ai.db import get_connection as real_get_connection
+
+        db = tmp_path / "t.db"
+        xlsx = tmp_path / "worklist.xlsx"
+        xlsx.write_bytes(b"x")
+        pats = [
+            patch("nadia_ai.run.get_connection", side_effect=lambda: real_get_connection(db)),
+            patch("nadia_ai.enrichment.fetch_subastas"),
+            patch("nadia_ai.enrichment.fetch_obras"),
+            patch("nadia_ai.export_for_enrichment.run_export"),
+            patch("nadia_ai.delivery.deliver"),
+            patch("tools.export_call_list.build", return_value=str(xlsx)),
+            patch("nadia_ai.scrapers.fsbo.scrape_fsbo", return_value=[]),
+            patch("tools.fsbo_export.build", return_value="fsbo.xlsx"),
+            patch("tools.generate_outreach.build", return_value="outreach.xlsx"),
+            patch("tools.metrics_snapshot.append_snapshot"),
+            patch("tools.metrics_snapshot.render_doc"),
+            patch("nadia_ai.catastro.resolve_lead_addresses", return_value=0),
+            patch("nadia_ai.utils.extraction.run_heir_extraction", return_value=0),
+            patch("nadia_ai.enrich_contact.resolve_office_phones", return_value=0),
+        ]
+        for k, v in (scrapers or {}).items():
+            pats.append(patch(f"nadia_ai.scrapers.{k}.scrape_{k}", **v))
+        return db, pats
+
+    def test_report_health_and_isolation(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("EMAIL_DRY_RUN", "1")
+        monkeypatch.setenv("EMAIL_PREVIEW_DIR", str(tmp_path / "preview"))
+        monkeypatch.setenv("RUN_REPORT_DIR", str(tmp_path / "logs"))
+        monkeypatch.setattr("nadia_ai.delivery.SMTP_USER", "u")
+        monkeypatch.setattr("nadia_ai.delivery.SMTP_PASSWORD", "p")
+        monkeypatch.setattr("nadia_ai.delivery.MAMA_EMAIL", "n@example.com")
+        db, pats = self._patches(
+            tmp_path,
+            {"esquelas": {"return_value": []}, "boe": {"side_effect": RuntimeError("BOE down")}},
+        )
+        for p in pats:
+            p.start()
+        try:
+            summary = run_pipeline()
+        finally:
+            for p in pats:
+                p.stop()
+
+        assert "boe: BOE down" in summary["errors"]  # one scraper down does not abort the run
+        assert summary["leads_today"] == 0 and summary["worklist_emailed"] is True
+        assert summary["health"]["status"] == "FAIL"  # every scraper returned 0 / boe raised
+        report = json.loads((tmp_path / "logs" / "run_report_latest.json").read_text(encoding="utf-8"))
+        assert report["status"] == "complete"
+        assert report["sources"]["boe"]["status"] == "error"
+        assert report["sources"]["tablon"]["status"] == "ok"
+        assert {s["name"] for s in report["steps"]} >= {"merge", "delivery", "call_list", "worklist_email"}
+        assert summary["health"]["status"] == report["health"]["status"]
+        # the email went to the dry-run preview, with the run-health block
+        previews = list((tmp_path / "preview").glob("*.html"))
+        assert previews and "Estado del sistema" in previews[0].read_text(encoding="utf-8")
+        conn = sqlite3.connect(str(db))
+        assert conn.execute("SELECT COUNT(*) FROM run_reports").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM run_source_results").fetchone()[0] == len(report["sources"]) >= 13
+        conn.close()
+
+    def test_budget_spent_still_delivers_email(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("EMAIL_DRY_RUN", "1")
+        monkeypatch.setenv("EMAIL_PREVIEW_DIR", str(tmp_path / "preview"))
+        monkeypatch.setenv("RUN_REPORT_DIR", str(tmp_path / "logs"))
+        monkeypatch.setenv("PIPELINE_SOFT_BUDGET_SECONDS", "1")
+        monkeypatch.setenv("PIPELINE_HARD_BUDGET_SECONDS", "1")
+        monkeypatch.setenv("SCRAPE_PHASE_BUDGET_SECONDS", "1")
+        monkeypatch.setattr("nadia_ai.delivery.SMTP_USER", "u")
+        monkeypatch.setattr("nadia_ai.delivery.SMTP_PASSWORD", "p")
+        monkeypatch.setattr("nadia_ai.delivery.MAMA_EMAIL", "n@example.com")
+        import time
+
+        db, pats = self._patches(tmp_path, {"boa": {"side_effect": lambda **k: time.sleep(30)}})
+        for p in pats:
+            p.start()
+        try:
+            t = time.monotonic()
+            summary = run_pipeline()
+        finally:
+            for p in pats:
+                p.stop()
+        assert time.monotonic() - t < 25
+        assert summary["worklist_emailed"] is True
+        assert any(e.startswith("boa: ") for e in summary["errors"])
+        report = json.loads((tmp_path / "logs" / "run_report_latest.json").read_text(encoding="utf-8"))
+        assert report["sources"]["boa"]["status"] == "timeout"
+        assert summary["health"]["status"] in ("WARN", "FAIL")

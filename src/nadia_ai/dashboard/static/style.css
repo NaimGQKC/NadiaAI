@@ -334,3 +334,37 @@ a:hover { text-decoration: underline; color: #a5b4fc; }
     align-self: center;
     white-space: nowrap;
 }
+
+/* ── Registry bar, ownership KPI, row selection ───── */
+.stat-own .stat-value { color: #34d399; }
+.stat-sub { font-size: 0.62rem; color: #94a3b8; margin-top: 1px; white-space: nowrap; }
+.registry-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem;
+    margin-bottom: 0.75rem;
+}
+.registry-bar select {
+    padding: 0.5rem 0.6rem; background: #1e2130; border: 1px solid #2d3148;
+    border-radius: 6px; color: #e2e8f0; font-size: 0.82rem; font-family: inherit;
+}
+.btn-secondary {
+    background: #1e2130; color: #e2e8f0; border: 1px solid #3b4064; padding: 0.55rem 1rem;
+    border-radius: 6px; font-weight: 600; font-size: 0.82rem; cursor: pointer; font-family: inherit;
+}
+.btn-secondary:hover { border-color: #6366f1; }
+.btn-primary:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+.registry-sep { flex: 0 0 1px; height: 24px; background: #2d3148; margin: 0 0.3rem; }
+.registry-msg { font-size: 0.82rem; color: #94a3b8; }
+.registry-msg.ok { color: #34d399; font-weight: 600; }
+.registry-msg.err { color: #f87171; font-weight: 600; }
+.import-report {
+    background: #1a1d2e; border: 1px solid #5b2a2a; border-radius: 8px;
+    padding: 0.6rem 0.9rem; margin-bottom: 0.75rem; font-size: 0.8rem; color: #fca5a5;
+}
+.import-report ul { margin: 0.3rem 0 0 1.2rem; }
+.col-sel { width: 34px; text-align: center; }
+.col-sel input { accent-color: #6366f1; width: 15px; height: 15px; cursor: pointer; }
+.ficha-link { font-size: 0.78rem; font-weight: 600; white-space: nowrap; }
+.reg-badge { display: inline-block; margin-left: 0.4rem; padding: 0.1rem 0.4rem; border-radius: 4px; font-size: 0.65rem; font-weight: 600; vertical-align: middle; }
+.reg-owner_confirmed { background: rgba(52,211,153,.15); color: #6ee7b7; }
+.reg-owner_other, .reg-no_property { background: rgba(248,113,113,.15); color: #fca5a5; }
+.reg-not_found { background: rgba(251,191,36,.15); color: #fde68a; }

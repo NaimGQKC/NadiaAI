@@ -116,6 +116,8 @@ SOURCE_LABELS = {
     "defunciones": "Defunciones",
     "iesquelas": "iEsquelas",
     "heraldo": "Heraldo",
+    "dnavarra": "Diario de Navarra",
+    "altoaragon": "Diario del Alto Aragón",
     "cee": "CEE Aragón",
     "traspasos": "Traspasos Aragón",
     "ite": "ITE Zaragoza",
@@ -136,6 +138,8 @@ SUBSOURCE_CODES = {
     "defunciones": "Defunciones",
     "iesquelas": "iEsquelas",
     "heraldo": "Heraldo",
+    "dnavarra": "DNavarra",
+    "altoaragon": "DAlto-Aragon",
     "cee": "CEE",
     "traspasos": "Traspasos",
     "ite": "ITE",
@@ -503,6 +507,11 @@ _LEADS_MIGRATIONS = [
     # Failed document fetches by the edict backfill (utils/edict_parse.py); a lead is
     # parked after 3 so permanent failures can't starve the per-run cap.
     ("edict_parse_attempts", "ALTER TABLE leads ADD COLUMN edict_parse_attempts INTEGER DEFAULT 0"),
+    # Early-signal linker (linking.py): edict lead confirmed by a matching obituary; and the
+    # "start/end" ISO window in which an obituary lead's edict is expected (conditional on one
+    # being published at all).
+    ("obit_confirmed", "ALTER TABLE leads ADD COLUMN obit_confirmed INTEGER DEFAULT 0"),
+    ("expected_edict_window", "ALTER TABLE leads ADD COLUMN expected_edict_window TEXT DEFAULT ''"),
 ]
 
 
@@ -516,6 +525,9 @@ def init_leads_schema(conn: sqlite3.Connection) -> None:
             conn.execute(alter_sql)
             logger.info("Migrated leads table: added column '%s'", col_name)
     conn.executescript(LEADS_INDEX_SQL)
+    from nadia_ai.linking import init_links_schema  # lazy: linking imports this module
+
+    init_links_schema(conn)
     conn.commit()
 
 

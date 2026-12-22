@@ -879,6 +879,8 @@ _sleep = time.sleep
 def _fetch_with_retry(fetch, url: str, deadline: float | None) -> str:
     """`fetch(url)` with exponential backoff on an empty result (the fetchers swallow
     errors and return ''); never sleeps past `deadline`."""
+    from nadia_ai.run_report import record_fetch
+
     for i in range(_FETCH_TRIES):
         text = fetch(url)
         if text:
@@ -886,7 +888,9 @@ def _fetch_with_retry(fetch, url: str, deadline: float | None) -> str:
         delay = _FETCH_BASE_DELAY * (2**i)
         if i == _FETCH_TRIES - 1 or (deadline is not None and time.monotonic() + delay >= deadline):
             break
+        record_fetch("edict_pdf", retried=True)
         _sleep(delay)
+    record_fetch("edict_pdf", failed=True)
     return ""
 
 

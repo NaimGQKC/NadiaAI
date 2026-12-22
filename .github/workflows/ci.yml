@@ -1,0 +1,52 @@
+name: CI
+
+# Fast PR gate: workflow YAML validity, ruff (correctness rules are blocking; the full
+# lint is informational because the legacy code base still has style debt), unit tests.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]" pyyaml
+
+      - name: Validate workflow YAML
+        run: |
+          python - <<'PY'
+          import glob, yaml
+          files = sorted(glob.glob(".github/workflows/*.y*ml"))
+          for f in files:
+              yaml.safe_load(open(f, encoding="utf-8"))
+              print("ok", f)
+          PY
+
+      # Blocking: syntax errors, undefined names, invalid comparisons — real bugs only.
+      - name: Ruff (correctness rules)
+        run: ruff check src tests --select E9,F63,F7,F82
+
+      # Informational: the whole configured rule set (E501 ignored in pyproject.toml).
+      - name: Ruff (full lint, non-blocking)
+        continue-on-error: true
+        run: ruff check src tests --output-format github
+
+      - name: Unit tests
+        run: pytest tests/unit -q -m "not integration and not e2e" -p no:cacheprovider

@@ -204,6 +204,9 @@ function renderTable() {
         }
     });
 
+    visibleIds = filtered.map(l => l.id);
+    updateSheetButton();
+
     // Update count
     document.getElementById('results-count').textContent = `Mostrando ${filtered.length} de ${allLeads.length} leads`;
 
@@ -249,16 +252,27 @@ function renderTable() {
         // Detection date
         const detDate = lead.first_seen_at ? lead.first_seen_at.split('T')[0].split(' ')[0] : '-';
 
+        const regBadge = REGISTRY_BADGES[lead.registry_result]
+            ? ` <span class="reg-badge reg-${lead.registry_result}" title="Resultado de la nota simple">${REGISTRY_BADGES[lead.registry_result]}</span>` : '';
+
         tr.innerHTML = `
+            <td class="col-sel"><input type="checkbox" class="row-sel" data-id="${lead.id}" ${selectedIds.has(lead.id) ? 'checked' : ''} aria-label="Seleccionar lead ${lead.id}"></td>
             <td class="col-score"><span class="score-badge ${scoreClass}">${lead._score}</span></td>
-            <td><span class="causante-name">${lead.causante || 'Sin nombre'}</span></td>
+            <td><span class="causante-name">${lead.causante || 'Sin nombre'}</span>${regBadge}</td>
             <td>${heirHtml}</td>
             <td><span class="region-badge">${region}</span></td>
             <td>${daysHtml}</td>
             <td><span class="badge badge-tier-${lead.tier.toLowerCase()}">${lead.tier}</span></td>
             <td><span class="address-text">${lead.direccion || '-'}</span></td>
             <td>${sourceUrls.length > 0 ? `<a href="${sourceUrls[0]}" target="_blank" class="source-link">🔗 Abrir</a>` : '-'}</td>
+            <td><a href="/lead/${lead.id}" class="ficha-link">Ficha →</a></td>
         `;
+        tr.querySelector('.col-sel').addEventListener('click', (e) => e.stopPropagation());
+        tr.querySelector('.row-sel').addEventListener('change', (e) => {
+            if (e.target.checked) selectedIds.add(lead.id); else selectedIds.delete(lead.id);
+            updateSheetButton();
+        });
+        tr.querySelector('.ficha-link').addEventListener('click', (e) => e.stopPropagation());
 
         // Detail row
         const detailTr = document.createElement('tr');
@@ -284,7 +298,7 @@ function renderTable() {
         });
 
         detailTr.innerHTML = `
-            <td colspan="8">
+            <td colspan="10">
                 <div class="detail-container">
                     <div class="detail-grid">
                         <div class="detail-section">
@@ -356,6 +370,99 @@ function renderTable() {
     }
 }
 
+/* ── Registry: badge, sheet export, results import ──────────────── */
+const REGISTRY_BADGES = {
+    owner_confirmed: '✓ Titular',
+    owner_other: 'Otro titular',
+    no_property: 'Sin propiedad',
+    not_found: 'No encontrado',
+};
+const selectedIds = new Set();
+let visibleIds = [];
+
+function updateSheetButton() {
+    const btn = document.getElementById('sheet-btn');
+    if (!btn) return;
+    const n = selectedIds.size || visibleIds.length;
+    btn.textContent = selectedIds.size
+        ? `📄 Hoja de registro (${n} seleccionados)`
+        : `📄 Hoja de registro (${n} visibles)`;
+    btn.disabled = n === 0;
+    const all = document.getElementById('select-all');
+    if (all) all.checked = visibleIds.length > 0 && visibleIds.every(id => selectedIds.has(id));
+}
+
+function registryMsg(text, cls) {
+    const el = document.getElementById('registry-msg');
+    el.textContent = text;
+    el.className = 'registry-msg' + (cls ? ' ' + cls : '');
+}
+
+async function downloadSheet() {
+    const explicit = selectedIds.size > 0;
+    const ids = explicit ? [...selectedIds] : visibleIds;
+    const body = new URLSearchParams({
+        ids: ids.join(','),
+        fmt: document.getElementById('sheet-fmt').value,
+        // A hand-picked selection is exported as-is; a whole filter drops leads with nothing to look up.
+        todos: explicit ? '1' : '0',
+    });
+    registryMsg('Generando…');
+    try {
+        const resp = await fetch('/registro/hoja', { method: 'POST', body });
+        if (!resp.ok) {
+            const data = await resp.json().catch(() => ({}));
+            registryMsg(data.error || 'No se pudo generar la hoja', 'err');
+            return;
+        }
+        const blob = await resp.blob();
+        const name = (resp.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = name ? name[1] : 'hoja_registro.xlsx';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        registryMsg(`✓ ${resp.headers.get('X-Row-Count') || ''} filas descargadas`, 'ok');
+    } catch (err) {
+        registryMsg('Error de red', 'err');
+    }
+}
+
+async function importResults(file) {
+    const report = document.getElementById('import-report');
+    report.hidden = true;
+    registryMsg('Importando…');
+    try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const resp = await fetch('/api/registry/import', { method: 'POST', body: fd });
+        const data = await resp.json().catch(() => ({}));
+        if (data.error) { registryMsg(data.error, 'err'); return; }
+        registryMsg(`${data.imported} importadas · ${data.skipped} sin cambios · ${data.errors.length} con error`,
+                    data.errors.length ? 'err' : 'ok');
+        if (data.errors.length) {
+            report.hidden = false;
+            report.replaceChildren();
+            const title = document.createElement('strong');
+            title.textContent = 'Filas que no se importaron:';
+            report.appendChild(title);
+            const ul = document.createElement('ul');
+            data.errors.slice(0, 30).forEach(er => {
+                const li = document.createElement('li');
+                li.textContent = `Fila ${er.row}: ${er.error}`;
+                ul.appendChild(li);
+            });
+            report.appendChild(ul);
+        }
+        fetchStats();
+        fetchLeads(false);
+    } catch (err) {
+        registryMsg('Error de red', 'err');
+    }
+}
+
 /* ── Outcome tracking ─────────────────────────────── */
 const OUTCOME_LABELS = {
     no_answer: 'Sin respuesta',
@@ -404,9 +511,26 @@ async function fetchStats() {
                 `Funnel: ${f.contacted} contactados · ${f.responded} respondieron · ` +
                 `${f.interested} interesados · ${f.listed} captados`;
         }
+        renderOwnership(data.registry);
     } catch (err) {
         /* non-critical */
     }
+}
+
+/* Ownership-rate KPI (from /api/stats → registry). null rate = never measured. */
+function renderOwnership(r) {
+    const val = document.getElementById('stat-own-value');
+    const sub = document.getElementById('stat-own-sub');
+    if (!val || !r) return;
+    if (r.ownership_rate === null || r.ownership_rate === undefined) {
+        val.textContent = '—';
+        sub.textContent = 'sin medir';
+        return;
+    }
+    val.textContent = `${Math.round(r.ownership_rate * 100)}%`;
+    const eur = r.cost_per_confirmed_eur;
+    sub.textContent = `${r.owner_confirmed}/${r.leads_checked} leads` +
+        (eur !== null && eur !== undefined ? ` · ${eur.toFixed(2).replace('.', ',')} €/titular` : '');
 }
 
 function formatUrgency(phase) {
@@ -429,6 +553,16 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('filter-boe').addEventListener('change', renderTable);
     document.getElementById('sort-by').addEventListener('change', renderTable);
     document.getElementById('load-more-btn').addEventListener('click', loadMore);
+    document.getElementById('sheet-btn').addEventListener('click', downloadSheet);
+    document.getElementById('import-btn').addEventListener('click', () => document.getElementById('import-file').click());
+    document.getElementById('import-file').addEventListener('change', (e) => {
+        if (e.target.files[0]) importResults(e.target.files[0]);
+        e.target.value = '';
+    });
+    document.getElementById('select-all').addEventListener('change', (e) => {
+        visibleIds.forEach(id => { if (e.target.checked) selectedIds.add(id); else selectedIds.delete(id); });
+        renderTable();
+    });
     
     // Auto-refresh every 60s
     setInterval(() => fetchLeads(false), 60000);

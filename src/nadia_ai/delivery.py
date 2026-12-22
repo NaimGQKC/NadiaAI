@@ -5,7 +5,9 @@ to Nadia with the top leads and a link to the Sheet.
 """
 
 import csv
+import html as _html
 import logging
+import os
 import smtplib
 import sqlite3
 from datetime import UTC, datetime
@@ -346,21 +348,93 @@ def send_email(leads: list[LeadRow], sheet_ok: bool) -> None:
     logger.info("Daily email sent to Nadia — %d leads", n_new)
 
 
-def email_worklist(xlsx_path: str | Path, summary: dict | None = None) -> bool:
+_ALERT_PREFIX = {"WARN": "⚠️ [AVISO] ", "FAIL": "🚨 [FALLO] "}
+
+
+def render_run_digest(summary: dict | None, leads: list | None = None) -> tuple[str, str, str]:
+    """Run-health + top-new-leads block for the daily email.
+
+    Returns ``(subject_prefix, text, html)``. ``summary['health']`` (from
+    ``nadia_ai.health``) drives the subject prefix: empty when OK, an alert marker
+    on WARN/FAIL. Pure function — no I/O — so it is easy to preview and test.
+    """
+    summary = summary or {}
+    health = summary.get("health") or {}
+    status = health.get("status", "")
+    prefix = _ALERT_PREFIX.get(status, "")
+    esc = _html.escape
+
+    lines_t: list[str] = []
+    lines_h: list[str] = []
+    color = {"OK": "#2e7d32", "WARN": "#f57c00", "FAIL": "#c62828"}.get(status, "#666")
+    if status:
+        lines_t.append(f"Estado del sistema: {status}")
+        lines_h.append(f"<p>Estado del sistema: <strong style='color:{color}'>{esc(status)}</strong></p>")
+        problems = [s for s in health.get("sources", []) if s.get("status") != "OK"]
+        problems_t = [f"  {s['status']} {s['source']}: {s['message']}" for s in problems]
+        problems_t += [f"  RUN: {m}" for m in health.get("run_messages", [])]
+        if problems_t:
+            lines_t.append("Incidencias:\n" + "\n".join(problems_t))
+            lines_h.append("<ul>" + "".join(f"<li>{esc(x.strip())}</li>" for x in problems_t) + "</ul>")
+    parts = []
+    if "tier_a" in summary:
+        parts.append(f"{summary.get('tier_a', 0)} Tier A / {summary.get('tier_b', 0)} Tier B nuevos")
+    if summary.get("elapsed_seconds") is not None:
+        parts.append(f"{summary['elapsed_seconds']:.0f}s")
+    if summary.get("errors"):
+        parts.append(f"{len(summary['errors'])} errores")
+    if parts:
+        lines_t.append("Resumen de la ejecución: " + ", ".join(parts))
+        lines_h.append(f"<p style='color:#666'>Resumen de la ejecución: {esc(', '.join(parts))}</p>")
+
+    top = [ld for ld in (leads or []) if getattr(ld, "tier", "") in ("A", "B")]
+    top.sort(key=lambda ld: (ld.tier, -(ld.days_since_death or 0)))
+    if top:
+        lines_t.append("Mejores leads nuevos:")
+        items_h = []
+        for ld in top[:5]:
+            where = ld.localidad or "—"
+            who = ld.causante or "Sin nombre"
+            lines_t.append(f"  [{ld.tier}] {who} — {where} — {ld.fuentes}")
+            items_h.append(f"<li>[{esc(ld.tier)}] <strong>{esc(who)}</strong> — {esc(where)} — {esc(ld.fuentes or '')}</li>")
+        lines_h.append("<p>Mejores leads nuevos:</p><ul>" + "".join(items_h) + "</ul>")
+    return prefix, "\n".join(lines_t), "".join(lines_h)
+
+
+def _dry_run() -> bool:
+    return os.getenv("EMAIL_DRY_RUN", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def email_run_digest(summary: dict | None, leads: list | None = None) -> bool:
+    """Digest-only email (no attachment): health + top leads. Used as the alert path
+    when the worklist could not be built, so a WARN/FAIL is never silent."""
+    return email_worklist(None, summary, leads=leads)
+
+
+def email_worklist(
+    xlsx_path: str | Path | None,
+    summary: dict | None = None,
+    leads: list | None = None,
+) -> bool:
     """Email the daily actionable worklist (leads_accionables .xlsx) to Nadia.
 
     The dashboard remains the live view; this puts the same A/B worklist in her
-    inbox every morning as an attachment she can open with no setup. Gracefully
-    skips (returns False) when SMTP or the recipient is not configured, so it can
-    never break the pipeline run.
+    inbox every morning as an attachment she can open with no setup, plus a run
+    health summary and the top new leads. The subject carries an alert marker on
+    health WARN/FAIL. With ``xlsx_path=None`` it sends the digest alone.
+
+    Gracefully skips (returns False) when SMTP or the recipient is not configured,
+    so it can never break the pipeline run. With ``EMAIL_DRY_RUN=1`` nothing is
+    sent: the HTML/text are written to ``EMAIL_PREVIEW_DIR`` (default logs/email_preview).
     """
-    path = Path(xlsx_path)
-    if not (SMTP_USER and SMTP_PASSWORD and MAMA_EMAIL):
+    dry = _dry_run()
+    path = Path(xlsx_path) if xlsx_path else None
+    if not dry and not (SMTP_USER and SMTP_PASSWORD and MAMA_EMAIL):
         logger.info("SMTP/recipient not configured — worklist email skipped")
         return False
-    if not path.exists():
-        logger.warning("Worklist file %s not found — email skipped", path)
-        return False
+    if path is not None and not path.exists():
+        logger.warning("Worklist file %s not found — sending digest without attachment", path)
+        path = None
 
     summary = summary or {}
     today = datetime.now(UTC).strftime("%d/%m/%Y")
@@ -371,29 +445,34 @@ def email_worklist(xlsx_path: str | Path, summary: dict | None = None) -> bool:
         if n_a is not None and n_b is not None
         else ""
     )
+    prefix, digest_t, digest_h = render_run_digest(summary, leads)
 
-    subject = f"NadiaAI — Lista de leads accionables {today}"
-    body_text = (
-        f"Hola Nadia,\n\n"
-        f"Adjunto la lista de leads accionables de hoy ({today}){counts}.\n\n"
-        f"Ábrela y trabaja de arriba abajo: ya viene ordenada por prioridad y "
-        f"plazo legal, con las hojas Zaragoza-Aragón, España y una Guía.\n"
-        f"Solo incluye leads Tier A (calientes) y B (templados).\n\n"
-        f"¡Buen día!\nNadiaAI"
-    )
-    body_html = (
-        f"<p>Hola Nadia,</p>"
-        f"<p>Adjunto la <strong>lista de leads accionables</strong> de hoy "
-        f"({today}){counts}.</p>"
-        f"<p>Ábrela y trabaja de arriba abajo: ya viene ordenada por prioridad y "
-        f"plazo legal, con las hojas <em>Zaragoza-Aragón</em>, <em>España</em> y "
-        f"una <em>Guía</em>. Solo incluye leads <strong>Tier A</strong> (calientes) "
-        f"y <strong>B</strong> (templados).</p>"
-        f"<p>¡Buen día!<br>NadiaAI</p>"
-    )
+    if path is not None:
+        subject = f"{prefix}NadiaAI — Lista de leads accionables {today}"
+        main_t = (
+            f"Adjunto la lista de leads accionables de hoy ({today}){counts}.\n\n"
+            f"Ábrela y trabaja de arriba abajo: ya viene ordenada por prioridad y "
+            f"plazo legal, con las hojas Zaragoza-Aragón, España y una Guía.\n"
+            f"Solo incluye leads Tier A (calientes) y B (templados)."
+        )
+        main_h = (
+            f"<p>Adjunto la <strong>lista de leads accionables</strong> de hoy "
+            f"({today}){counts}.</p>"
+            f"<p>Ábrela y trabaja de arriba abajo: ya viene ordenada por prioridad y "
+            f"plazo legal, con las hojas <em>Zaragoza-Aragón</em>, <em>España</em> y "
+            f"una <em>Guía</em>. Solo incluye leads <strong>Tier A</strong> (calientes) "
+            f"y <strong>B</strong> (templados).</p>"
+        )
+    else:
+        subject = f"{prefix or '⚠️ [AVISO] '}NadiaAI — Resumen del día {today} (sin lista adjunta)"
+        main_t = f"Hoy ({today}) no se pudo generar la lista de leads accionables."
+        main_h = f"<p>Hoy ({today}) no se pudo generar la lista de leads accionables.</p>"
+
+    body_text = "Hola Nadia,\n\n" + main_t + ("\n\n" + digest_t if digest_t else "") + "\n\n¡Buen día!\nNadiaAI"
+    body_html = "<p>Hola Nadia,</p>" + main_h + digest_h + "<p>¡Buen día!<br>NadiaAI</p>"
 
     _send_smtp(MAMA_EMAIL, subject, body_text, body_html, attachment=path)
-    logger.info("Worklist emailed to Nadia — %s", path.name)
+    logger.info("Worklist %s — %s", "previewed (dry run)" if dry else "emailed", subject)
     return True
 
 
@@ -413,7 +492,23 @@ def _send_smtp(
     body_html: str,
     attachment: Path | None = None,
 ) -> None:
-    """Send an email via Gmail SMTP, optionally with a file attachment."""
+    """Send an email via Gmail SMTP, optionally with a file attachment.
+
+    ``EMAIL_DRY_RUN=1``: write the HTML/text to ``EMAIL_PREVIEW_DIR`` instead of sending.
+    """
+    if _dry_run():
+        out = Path(os.getenv("EMAIL_PREVIEW_DIR", "logs/email_preview"))
+        out.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
+        (out / f"email_{stamp}.html").write_text(
+            f"<!doctype html><meta charset='utf-8'><title>{_html.escape(subject)}</title>"
+            f"<p><small>To: {_html.escape(to)} — Subject: {_html.escape(subject)}"
+            f"{' — attachment: ' + attachment.name if attachment else ''}</small></p>{body_html}",
+            encoding="utf-8",
+        )
+        (out / f"email_{stamp}.txt").write_text(f"Subject: {subject}\nTo: {to}\n\n{body_text}", encoding="utf-8")
+        logger.info("EMAIL_DRY_RUN: preview written to %s", out)
+        return
     msg = MIMEMultipart("mixed")
     msg["Subject"] = subject
     msg["From"] = SMTP_USER

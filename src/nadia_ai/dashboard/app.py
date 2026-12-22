@@ -11,6 +11,8 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request
 
 from nadia_ai.config import DASHBOARD_PORT, DB_PATH
+from nadia_ai.dashboard.dossier import kpi as _registry_kpi
+from nadia_ai.dashboard.dossier import register_routes as _register_dossier_routes
 from nadia_ai.db import get_connection
 from nadia_ai.merge import init_leads_schema
 
@@ -95,6 +97,13 @@ def api_leads():
             lead = dict(row)
             lead["sources"] = json.loads(lead.get("sources") or "[]")
             leads.append(lead)
+
+        # Registry (nota simple) result per lead, for the board's ownership badge.
+        from nadia_ai.registry_checks import latest_results
+
+        reg = latest_results(conn, [lead["id"] for lead in leads])
+        for lead in leads:
+            lead["registry_result"] = reg.get(lead["id"], "")
 
         # Group into Kanban columns
         columns = {
@@ -250,9 +259,14 @@ def api_stats():
             "urgent": urgent,
             "new_today": today,
             "funnel": funnel,
+            "registry": _registry_kpi(conn),
         })
     finally:
         conn.close()
+
+
+# Dossier page, printable ficha, registry-check API and "Hoja de registro" export.
+_register_dossier_routes(app, _get_conn)
 
 
 def main():

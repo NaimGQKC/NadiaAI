@@ -35,7 +35,10 @@ jobs:
       # Python and fails. Install Python 3.11 once on the machine (python.org, with
       # "Add to PATH") and we use that system interpreter via Git Bash below.
 
-      - name: Install dependencies
+      # The [ocr] extra (rapidocr-onnxruntime + pypdfium2) reads the scanned Tablón edicts.
+      # Its OCR models ship inside the wheel, and pip's own cache on this machine persists
+      # between runs, so nothing needs re-downloading.
+      - name: Install dependencies (incl. the [ocr] extra)
         run: pip install -e ".[ocr]"
 
       - name: Run pipeline
@@ -51,6 +54,14 @@ jobs:
           # On a non-blocked Spanish IP you do NOT need a proxy. Left wired in case
           # you ever run the self-hosted box behind one.
           BOE_PROXY_URL: ${{ secrets.BOE_PROXY_URL }}
+          # National-run budgets (60-minute job; see docs/CONFIG.md for every knob).
+          PIPELINE_SOFT_BUDGET_SECONDS: '2700'
+          PIPELINE_HARD_BUDGET_SECONDS: '3000'
+          SCRAPE_PHASE_BUDGET_SECONDS: '1200'
+          SCRAPER_TIMEOUT_SECONDS: '900'
+          BOE_BACKFILL_MAX_PER_RUN: '600'
+          POSTAL_BACKFILL_MAX_PER_RUN: '500'
+          LLM_EXTRACTION_MAX_PER_RUN: '800'
         run: |
           # Persist the DB outside the workspace so `actions/checkout` (which runs
           # `git clean`) can't wipe it. This is what makes enrichment cumulative.
@@ -59,3 +70,27 @@ jobs:
           Write-Host "Using persistent DB at $env:NADIA_DB_PATH"
           python -m nadia_ai --cron
 
+      # Fails the job on health FAIL (silent source breakage, failed merge/export...).
+      # Uses the persistent DB, so it sees the last 7 runs per source.
+      - name: Source health check (fails on FAIL)
+        if: always()
+        shell: powershell
+        run: |
+          $env:NADIA_DB_PATH = "$env:USERPROFILE\nadia-ai-data\nadia_ai.db"
+          python -m nadia_ai.health --runs 7 | Tee-Object -FilePath health.txt
+          $code = $LASTEXITCODE
+          $fence = '```'
+          "### Source health`n$fence`n$(Get-Content health.txt -Raw)`n$fence" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          exit $code
+
+      - name: Upload run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-report-${{ github.run_id }}
+          path: |
+            logs/run_report_*.json
+            logs/run_summary_*.json
+            health.txt
+          if-no-files-found: warn
+          retention-days: 30

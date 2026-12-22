@@ -54,6 +54,8 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "UP", "B", "SIM"]
+# E501: the repo has long-standing >100-column lines (comments, Spanish text); not enforced.
+ignore = ["E501"]
 
 [tool.coverage.run]
 source = ["nadia_ai"]

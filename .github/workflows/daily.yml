@@ -22,9 +22,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
+          cache: 'pip'                       # caches the wheel downloads, incl. rapidocr-onnxruntime
+          cache-dependency-path: pyproject.toml   # (its OCR models ship inside the wheel — no separate download)
 
-      - name: Install dependencies
+      - name: Install dependencies (incl. the [ocr] extra for scanned Tablón edicts)
         run: pip install -e ".[ocr]"
 
       - name: Run pipeline
@@ -48,7 +49,38 @@ jobs:
           # Optional: route boe.es through a residential/Spain proxy to dodge the
           # datacenter-IP block. Unset = direct connection (no-op).
           BOE_PROXY_URL: ${{ secrets.BOE_PROXY_URL }}
+          # Time budgets (see docs/CONFIG.md): optional enrichment stops starting after the
+          # soft budget and is interrupted at the hard budget, leaving time for merge/export/
+          # worklist email inside the 30-minute job timeout.
+          PIPELINE_SOFT_BUDGET_SECONDS: '1080'
+          PIPELINE_HARD_BUDGET_SECONDS: '1320'
         run: python -m nadia_ai --cron
+
+      # Fails the job (red run + the on-failure issue below) when a source is silently
+      # broken or a critical step failed. NOTE: this runner starts from an empty DB, so
+      # only single-run signals (errors, timeouts, all-zero, failed merge/export) can fire
+      # here; day-over-day trends need the persistent self-hosted DB.
+      - name: Source health check (fails on FAIL)
+        if: always()
+        shell: bash
+        run: |
+          code=0
+          python -m nadia_ai.health --runs 7 > health.txt || code=$?
+          cat health.txt
+          { echo '### Source health'; echo '```'; cat health.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - name: Upload run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-report-${{ github.run_id }}
+          path: |
+            logs/run_report_*.json
+            logs/run_summary_*.json
+            health.txt
+          if-no-files-found: warn
+          retention-days: 30
 
   on-failure:
     needs: run-pipeline

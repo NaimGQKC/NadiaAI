@@ -18,6 +18,11 @@
             <div class="stat stat-a"><span class="stat-value" id="stat-a">-</span><span class="stat-label">Tier A</span></div>
             <div class="stat stat-b"><span class="stat-value" id="stat-b">-</span><span class="stat-label">Tier B</span></div>
             <div class="stat stat-urgent"><span class="stat-value" id="stat-urgent">-</span><span class="stat-label">Urgente</span></div>
+            <div class="stat stat-own" id="stat-own" title="Porcentaje de leads cuyo causante figura como titular en el Registro (notas simples registradas)">
+                <span class="stat-value" id="stat-own-value">-</span>
+                <span class="stat-label">Titularidad</span>
+                <span class="stat-sub" id="stat-own-sub">sin medir</span>
+            </div>
         </div>
         <div class="funnel-readout" id="funnel-readout">Funnel: —</div>
     </header>
@@ -72,6 +77,20 @@
             <!-- Dynamically populated -->
         </div>
 
+        <!-- Registry sheet + results import -->
+        <div class="registry-bar">
+            <button type="button" class="btn-primary" id="sheet-btn" title="Hoja con los datos de cada lead para pedir la nota simple">📄 Hoja de registro</button>
+            <select id="sheet-fmt" aria-label="Formato de la hoja">
+                <option value="xlsx">Excel (.xlsx)</option>
+                <option value="csv">CSV</option>
+            </select>
+            <span class="registry-sep"></span>
+            <button type="button" class="btn-secondary" id="import-btn">⬆ Importar resultados (CSV)</button>
+            <input type="file" id="import-file" accept=".csv,text/csv" hidden>
+            <span class="registry-msg" id="registry-msg" role="status"></span>
+        </div>
+        <div class="import-report" id="import-report" hidden></div>
+
         <!-- Results count -->
         <div class="results-count" id="results-count"></div>
 
@@ -79,6 +98,7 @@
         <table class="leads-table">
             <thead>
                 <tr>
+                    <th class="col-sel"><input type="checkbox" id="select-all" title="Seleccionar todos los visibles" aria-label="Seleccionar todos"></th>
                     <th class="col-score">Punt.</th>
                     <th style="width: 250px;">Causante</th>
                     <th style="width: 200px;">Heredero</th>
@@ -87,6 +107,7 @@
                     <th style="width: 60px;">Tier</th>
                     <th>Dirección</th>
                     <th style="width: 80px;">URL</th>
+                    <th style="width: 90px;">Ficha</th>
                 </tr>
             </thead>
             <tbody id="leads-tbody">
