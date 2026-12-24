@@ -108,6 +108,7 @@ def test_foral_provinces_and_unknown_towns_are_not_called_missing(catastro):
 
 def test_bilingual_town_names(catastro):
     assert ac.catastro_town("Logroño/Logronyo", "La Rioja") == "LOGROÑO"
+    assert ac.catastro_town("Logronyo/Logroño", "La Rioja") == "LOGROÑO"
 
 
 def test_catastro_spelling_of_places():
@@ -160,6 +161,18 @@ def test_backfill_network_failure_is_not_a_verdict(conn, catastro):
     assert not conn.execute("SELECT address_check FROM leads").fetchone()[0]
     catastro["down"] = False
     assert ac.backfill_address_checks(conn)["checked"] == 1
+
+
+def test_missing_street_in_the_notary_town_is_only_a_doubt(conn, catastro):
+    conn.execute("UPDATE leads SET direccion = 'Calle Inventada Del Todo 26'")
+    ac.backfill_address_checks(conn)
+    assert conn.execute("SELECT address_check FROM leads").fetchone()[0] == ac.STREET_NOT_FOUND
+    conn.execute(
+        "UPDATE leads SET address_checked_for = '', juzgado = 'Notaría De Juan Ficticio De Zaragoza'"
+    )
+    ac.backfill_address_checks(conn)
+    status, detail = conn.execute("SELECT address_check, address_check_detail FROM leads").fetchone()
+    assert status == ac.UNRESOLVED and "notaría" in detail
 
 
 def test_sheet_tells_the_agent_not_to_pay_for_a_bad_address(conn, catastro):

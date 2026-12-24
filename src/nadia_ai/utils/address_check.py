@@ -183,8 +183,14 @@ _towns: dict[tuple[str, str], str] = {}
 
 def catastro_town(municipality: str, province: str) -> str:
     """The Catastro's name for a municipality; LookupError if it has none by that name."""
-    # "Vinaroz/Vinarós", "Alguazas - Lorquí": the first name is enough to find the town
-    municipality = re.split(r"/|\s-\s", municipality)[0]
+    names = re.split(r"/|\s-\s", municipality)  # "Vinaroz/Vinarós": it knows one of them
+    if len(names) > 1:
+        for name in names:
+            try:
+                return catastro_town(name, province)
+            except LookupError:
+                continue
+        raise LookupError(municipality)
     key = (_upper(municipality), catastro_province(province))
     if key not in _towns:
         want = _tokens(key[0])
@@ -410,6 +416,16 @@ def check_address(direccion: str, municipality: str, province: str) -> AddressCh
     return AddressCheck(STREET_NOT_FOUND, f"buscada en {town}")
 
 
+def _doubt_office_town(res: AddressCheck, town: str, office: str) -> AddressCheck:
+    """When the notice does not say where the person lived, the lead carries the notary's
+    town. Not finding the street there proves nothing: the person may have lived elsewhere."""
+    missing = res.status in (STREET_NOT_FOUND, NUMBER_NOT_FOUND)
+    if missing and town and _strip_accents(town).lower() in _strip_accents(office or "").lower():
+        note = "no figura en el municipio de la notaría; pudo vivir en otro"
+        return AddressCheck(UNRESOLVED, "; ".join(x for x in (note, res.detail) if x))
+    return res
+
+
 def _signature(direccion: str, localidad: str, region: str) -> str:
     return "|".join((direccion or "", localidad or "", region or ""))
 
@@ -424,7 +440,9 @@ def backfill_address_checks(
     try:
         rows = conn.execute(
             f"""
-            SELECT id, direccion, COALESCE(localidad,''), COALESCE(region,'') FROM leads
+            SELECT id, direccion, COALESCE(localidad,''), COALESCE(region,''),
+                   COALESCE(juzgado,'')
+            FROM leads
             WHERE COALESCE(direccion,'') GLOB '*[0-9]*'
               AND COALESCE(subsource,'') NOT IN ({marks})
               AND COALESCE(address_checked_for,'') !=
@@ -437,7 +455,7 @@ def backfill_address_checks(
         logger.warning("address check: query failed (%s)", e)
         return stats
     streak = 0
-    for lead_id, direccion, loc, region in rows:
+    for lead_id, direccion, loc, region, office in rows:
         if limit is not None and stats["checked"] + stats["failed"] >= limit:
             break
         if deadline is not None and time.monotonic() > deadline:
@@ -453,6 +471,7 @@ def backfill_address_checks(
                 break
             continue
         streak = 0
+        res = _doubt_office_town(res, loc, office)
         conn.execute(
             "UPDATE leads SET address_check = ?, address_check_detail = ?, address_refs = ?,"
             " address_checked_for = ? WHERE id = ?",
