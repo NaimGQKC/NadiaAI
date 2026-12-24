@@ -183,6 +183,8 @@ _towns: dict[tuple[str, str], str] = {}
 
 def catastro_town(municipality: str, province: str) -> str:
     """The Catastro's name for a municipality; LookupError if it has none by that name."""
+    # "Vinaroz/Vinarós", "Alguazas - Lorquí": the first name is enough to find the town
+    municipality = re.split(r"/|\s-\s", municipality)[0]
     key = (_upper(municipality), catastro_province(province))
     if key not in _towns:
         want = _tokens(key[0])

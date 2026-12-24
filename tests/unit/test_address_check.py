@@ -106,6 +106,10 @@ def test_foral_provinces_and_unknown_towns_are_not_called_missing(catastro):
     assert ac.check_address("Calle Mayor 1", "Villainexistente", "Zaragoza").status == ac.UNRESOLVED
 
 
+def test_bilingual_town_names(catastro):
+    assert ac.catastro_town("Logroño/Logronyo", "La Rioja") == "LOGROÑO"
+
+
 def test_catastro_spelling_of_places():
     assert ac.catastro_province("Santa Cruz de Tenerife") == "S.C. TENERIFE"
     assert ac.catastro_province("Alicante") == "ALACANT"
