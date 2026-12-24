@@ -599,3 +599,11 @@ def test_backfill_tablon_drops_ocr_garbled_dni(monkeypatch):
     lid = _lead(conn, "Tablón", "https://www.zaragoza.es/sede/servicio/tablon-edicto/2")
     backfill_edict_contacts(conn)
     assert _row(conn, lid)["nif"] in ("", None)
+
+
+def test_plural_numeros_portal_range_keeps_street_and_unit():
+    from nadia_ai.utils.edict_parse import parse_domicile_street, parse_domicile_unit
+
+    t = "habiendo sido su último domicilio en Zaragoza, calle Pepe Ficticio, números 16-18, piso 5º izquierda (C.P. 50.015)."
+    assert parse_domicile_street(t) == "Calle Pepe Ficticio 16"
+    assert "5º" in parse_domicile_unit(t) and "izquierda" in parse_domicile_unit(t)

@@ -463,7 +463,9 @@ _STREET_NUM = re.compile(
     r"ronda|traves[ií]a|urbanizaci[oó]n|glorieta|pasaje|barrio)\s+"
     r"(?P<name>[A-Za-zñÑáéíóúÁÉÍÓÚüÜçÇ'.\- ]{2,60}?)\s*,?\s*"
     # the marker must start a word: "Serrano 45" is not "Serra" + "no" + 45
-    r"(?:(?<![A-Za-zñÑáéíóúÁÉÍÓÚüÜçÇ])(?:n[uú]mero|n[uú]m\.?|n[º°o]\.?)\s*)?(?P<num>\d{1,4})\b"
+    r"(?:(?<![A-Za-zñÑáéíóúÁÉÍÓÚüÜçÇ])(?:n[uú]meros?|n[uú]ms?\.?|n[º°o]\.?)\s*)?(?P<num>\d{1,4})\b"
+    # "números 16-18": keep the first portal, swallow the second so the floor still parses
+    r"(?:\s*-\s*\d{2,4}\b)?"
 )
 
 
