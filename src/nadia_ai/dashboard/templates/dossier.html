@@ -200,7 +200,8 @@
                         {% if d.address.cp_confidence_label %}<span class="source-tag">{{ d.address.cp_confidence_label }}</span>{% elif d.address.postal_code %}<span class="source-tag">confianza desconocida</span>{% endif %}</dd>
                     <dt>Municipio</dt><dd>{{ d.address.municipality or "—" }}</dd>
                     <dt>Provincia</dt><dd>{{ d.address.province or "—" }}</dd>
-                    <dt>Ref. catastral</dt><dd>{{ d.referencia_catastral or "—" }}</dd>
+                    <dt>Ref. catastral</dt><dd>{{ d.address.refs | join(" / ") or d.referencia_catastral or "—" }}</dd>
+                    <dt>Comprobación</dt><dd>{{ d.address.check_label or "Sin comprobar todavía" }}</dd>
                 </dl>
                 {% if d.address.raw and not d.address.parsed %}<p class="warn-line">El texto no parece una calle con número: no sirve para buscar la finca.</p>{% endif %}
             </section>

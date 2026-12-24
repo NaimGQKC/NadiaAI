@@ -504,6 +504,11 @@ _LEADS_MIGRATIONS = [
     # nota simple by address needs street + number + CP + municipality.
     ("codigo_postal", "ALTER TABLE leads ADD COLUMN codigo_postal TEXT DEFAULT ''"),
     ("cp_confidence", "ALTER TABLE leads ADD COLUMN cp_confidence TEXT DEFAULT ''"),
+    # Does the address exist, and is it precise enough? (utils/address_check.py)
+    ("address_check", "ALTER TABLE leads ADD COLUMN address_check TEXT DEFAULT ''"),
+    ("address_check_detail", "ALTER TABLE leads ADD COLUMN address_check_detail TEXT DEFAULT ''"),
+    ("address_refs", "ALTER TABLE leads ADD COLUMN address_refs TEXT DEFAULT '[]'"),
+    ("address_checked_for", "ALTER TABLE leads ADD COLUMN address_checked_for TEXT DEFAULT ''"),
     # Failed document fetches by the edict backfill (utils/edict_parse.py); a lead is
     # parked after 3 so permanent failures can't starve the per-run cap.
     ("edict_parse_attempts", "ALTER TABLE leads ADD COLUMN edict_parse_attempts INTEGER DEFAULT 0"),

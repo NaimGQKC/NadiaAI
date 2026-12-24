@@ -24,6 +24,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
+from nadia_ai.utils import address_check
 from nadia_ai.utils.postal import (
     EXACT,
     SOURCE_TEXT,
@@ -55,6 +56,8 @@ HEADERS = [
     "Herederos",
     "Notaría / Juzgado",
     "URL edicto",
+    "Comprobación dirección",
+    "Ref. catastral del piso",
     "Mejor vía registral",
 ]
 
@@ -85,12 +88,18 @@ def expand_regions(arg: str) -> list[str]:
 
 
 def best_registry_route(
-    nif: str, street: str, number: str, postal_code: str, municipality: str, ref_catastral: str = ""
+    nif: str, street: str, number: str, postal_code: str, municipality: str, ref_catastral: str = "",
+    address_status: str = "",
 ) -> str:
     """Which nota-simple request to file. By person when a DNI/NIE is known (it is the
-    unambiguous key and covers every property of the deceased); otherwise by address."""
+    unambiguous key and covers every property of the deceased); otherwise by address,
+    unless the address check (utils/address_check.py) found it unusable."""
     if (nif or "").strip():
         return f"Por persona (titular {nif.strip()})"
+    if address_status in address_check.BAD:
+        return "No pedir por finca — la dirección no figura en el Catastro (revisar municipio)"
+    if address_status == address_check.NEEDS_UNIT:
+        return "Por finca — incompleto (falta el piso)"
     if street and number and postal_code and municipality:
         extra = f"; ref. catastral {ref_catastral}" if ref_catastral else ""
         return "Por finca (dirección + CP)" + extra
@@ -143,12 +152,17 @@ def build_rows(
     cols = _columns(conn)
     cp_expr = "COALESCE(codigo_postal,'')" if "codigo_postal" in cols else "''"
     conf_expr = "COALESCE(cp_confidence,'')" if "cp_confidence" in cols else "''"
+    check_expr = (
+        "COALESCE(address_check,''), COALESCE(address_check_detail,''), COALESCE(address_refs,'[]')"
+        if "address_check" in cols
+        else "'', '', '[]'"
+    )
     sql = f"""
         SELECT id, causante, COALESCE(nif,''), COALESCE(direccion,''), COALESCE(localidad,''),
                COALESCE(region,''), COALESCE(referencia_catastral,''),
                COALESCE(NULLIF(date_of_death,''), COALESCE(fecha_fallecimiento,'')),
                COALESCE(heir_names_json,'[]'), COALESCE(heir_name,''), COALESCE(juzgado,''),
-               COALESCE(source_urls,'[]'), {cp_expr}, {conf_expr}, COALESCE(subsource,'')
+               COALESCE(source_urls,'[]'), {cp_expr}, {conf_expr}, {check_expr}
         FROM leads
         WHERE COALESCE(subsource,'') NOT IN ('Traspasos','BORME-I')
     """
@@ -178,7 +192,9 @@ def build_rows(
         urls,
         cp,
         conf,
-        _sub,
+        check,
+        check_detail,
+        check_refs,
     ) in conn.execute(sql, params).fetchall():
         p = parse_address(direccion)
         if not include_all and not (nif.strip() or p.street):
@@ -207,7 +223,9 @@ def build_rows(
                 _heirs(heirs_json, heir_name),
                 office,
                 _edict_url(urls),
-                best_registry_route(nif, p.street, p.number, cp, loc, rc),
+                address_check.describe(check, check_detail),
+                " / ".join(json.loads(check_refs or "[]")),
+                best_registry_route(nif, p.street, p.number, cp, loc, rc, check),
             ]
         )
     return rows

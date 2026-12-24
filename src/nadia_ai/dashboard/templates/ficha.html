@@ -85,7 +85,8 @@
                 <dt>Calle y nº</dt><dd>{{ d.address.street or "—" }}{% if d.address.number %}, {{ d.address.number }}{% endif %}{% if d.address.unit %}, {{ d.address.unit }}{% endif %}</dd>
                 <dt>C. postal</dt><dd>{{ d.address.postal_code or "—" }}{% if d.address.cp_confidence_label %} <span class="muted">({{ d.address.cp_confidence_label }})</span>{% endif %}</dd>
                 <dt>Municipio</dt><dd>{{ d.address.municipality or "—" }}</dd>
-                <dt>Ref. catastral</dt><dd>{{ d.referencia_catastral or "—" }}</dd>
+                <dt>Ref. catastral</dt><dd>{{ d.address.refs | join(" / ") or d.referencia_catastral or "—" }}</dd>
+                <dt>Comprobación</dt><dd>{{ d.address.check_label or "Sin comprobar todavía" }}</dd>
             </dl>
         </div>
     </div>

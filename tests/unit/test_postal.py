@@ -352,7 +352,7 @@ def test_build_rows_and_write(tmp_path):
     assert first[2:7] == ["12345678Z", "Calle Orense", "80", "3ºB", "50007"]
     assert first[12] == "Luis Ruiz; Eva Ruiz"
     assert first[14] == "https://www.boe.es/a"
-    assert first[15].startswith("Por persona")
+    assert first[-1].startswith("Por persona")
     assert len(registry_sheet.build_rows(conn, ["Teruel"], include_all=True)) == 1
 
     out = registry_sheet.write_sheet(rows, tmp_path / "s.csv")
@@ -375,4 +375,4 @@ def test_build_rows_works_on_legacy_db_without_cp_columns():
         "(1,'A B','','Calle Orense 80','Zaragoza','Zaragoza','','','','[]','','','[]','BOE-N')"
     )
     rows = registry_sheet.build_rows(conn, ["Zaragoza"])
-    assert rows[0][6] == "" and rows[0][15].startswith("Por finca — incompleto")
+    assert rows[0][6] == "" and rows[0][-1].startswith("Por finca — incompleto")

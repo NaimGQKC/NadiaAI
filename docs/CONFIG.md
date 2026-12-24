@@ -40,6 +40,7 @@ backlog drains over a few days instead of blowing the budget.
 | `LLM_EXTRACTION_MAX_PER_RUN` | `400` | LLM heir/address extraction (`run_heir_extraction`) | One LLM call (+1 retry) and one document fetch per lead; ≈ US$0.0003/lead on deepseek-chat. |
 | `BOE_BACKFILL_MAX_PER_RUN` | `400` | Edict office-contact backfill (street, DNI, death date, office phone/e-mail, heirs) | One BOE PDF fetch (+ OCR for Tablón scans) per lead. |
 | `POSTAL_BACKFILL_MAX_PER_RUN` | `300` | Postal-code backfill (CartoCiudad → Nominatim). `0` disables the step. | Network lookups only; cache hits are free. |
+| `ADDRESS_CHECK_MAX_PER_RUN` | `60` | Address existence check against the Catastro (street → number → flat). `0` disables the step. | About 5 s per lead; stops after 4 minutes and resumes next run. |
 | `CATASTRO_RC_MAX_PER_RUN` | `200` | Address → referencia catastral | One Catastro callejero call per lead. |
 | `OFFICE_PHONE_MAX_PER_RUN` | `400` | Notaría phone resolution | One lookup per BOE-N lead without phone. |
 | `HERALDO_BACKFILL_MAX_PER_RUN` | `200` | Heraldo heir backfill | One page fetch per lead. |

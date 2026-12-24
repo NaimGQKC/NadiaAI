@@ -338,13 +338,24 @@ def extract_inheritance_data(text: str, causante_hint: str = None) -> dict:
         if deceased and not is_valid_person_name(str(deceased)):
             deceased = None
 
-        return {
-            "deceased_name": deceased or causante_hint,
-            "date_of_death": sanitize(result.get("date_of_death")),
-            "list_of_heirs": heirs,
-            "property_address": prop_addr,
-            "referencia_catastral": sanitize(result.get("referencia_catastral")),
-        }
+        # Anti-hallucination gate: whatever the model returned must be printed in the
+        # document. (The causante hint comes from the scraper, not from the model.)
+        from nadia_ai.utils.grounding import drop_ungrounded
+
+        data, dropped = drop_ungrounded(
+            {
+                "deceased_name": deceased,
+                "date_of_death": sanitize(result.get("date_of_death")),
+                "list_of_heirs": heirs,
+                "property_address": prop_addr,
+                "referencia_catastral": sanitize(result.get("referencia_catastral")),
+            },
+            text,
+        )
+        if dropped:
+            logger.warning("Dropped values not found in the source text: %s", ", ".join(dropped))
+        data["deceased_name"] = data["deceased_name"] or causante_hint
+        return data
     except Exception as e:
         logger.warning("Extraction failed entirely: %s", e)
         return {}

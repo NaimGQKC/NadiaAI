@@ -40,6 +40,7 @@ from nadia_ai.registry_sheet import (
     expand_regions,
     write_sheet,
 )
+from nadia_ai.utils import address_check
 from nadia_ai.utils.postal import SOURCE_TEXT, parse_address
 
 logger = logging.getLogger("nadia_ai.dashboard.dossier")
@@ -312,6 +313,9 @@ def build_dossier(conn: sqlite3.Connection, lead_id: int) -> dict | None:
         "municipality": municipality,
         "province": province,
         "parsed": bool(pa.street),
+        "check": g("address_check"),
+        "check_label": address_check.describe(g("address_check"), g("address_check_detail")),
+        "refs": [r for r in _json_list(g("address_refs")) if isinstance(r, str)],
     }
 
     # ── completeness checklist ──
@@ -372,7 +376,9 @@ def build_dossier(conn: sqlite3.Connection, lead_id: int) -> dict | None:
     }
 
     # ── registry route + the exact fields to type ──
-    route_text = best_registry_route(nif, pa.street, pa.number, cp, municipality, rc)
+    route_text = best_registry_route(
+        nif, pa.street, pa.number, cp, municipality, rc, g("address_check")
+    )
     if nif:
         code = "persona"
     elif pa.street and pa.number and cp and municipality:
@@ -398,7 +404,7 @@ def build_dossier(conn: sqlite3.Connection, lead_id: int) -> dict | None:
         _field("numero", "Número", pa.number),
         _field("piso_puerta", "Piso / puerta", pa.unit, "Tal como figura en el edicto"),
         _field("cp", "Código postal", cp, address["cp_confidence_label"]),
-        _field("ref_catastral", "Ref. catastral", rc, "Opcional"),
+        _field("ref_catastral", "Ref. catastral", " / ".join(address["refs"]) or rc, "Opcional"),
     ]
     if code == "persona":
         primary = {"code": "persona", "title": "Nota simple por persona", "fields": persona_fields}

@@ -84,6 +84,10 @@ obituaries ~2 weeks).
 | `edict_parse_attempts` | Failed document fetches; parked after 3. | Not measurable on the copies. |
 | `codigo_postal` | Postal code for the street address (CartoCiudad/Nominatim, or written in the notice). | `v4_cp_copy.db`: **101 of 201** street leads after a capped backfill. |
 | `cp_confidence` | `exact_number` (portal found), `street_only` (a street-level CP; long streets span several), `source_text` (CP printed in the notice). | 79 `exact_number`, 22 `street_only` of those 101. A separate 6-case Aragón test returned `exact_number` 6/6 (n=6; not a rate). |
+| `address_check` | Does the street address exist in the Catastro, and is it precise enough for a nota simple? `verified`, `single`, `ambiguous`, `needs_unit`, `unit_not_found`, `number_not_found`, `street_not_found`, `not_covered` (Navarra, País Vasco) or `unresolved`; empty = not checked yet. See `utils/address_check.py`. | New column; see the module for definitions. |
+| `address_check_detail` | What was found: the matching flat(s), number of homes, or nearest real numbers. | New column. |
+| `address_refs` | JSON list of 20-character cadastral references of the matching flat(s). | New column. |
+| `address_checked_for` | Address the verdict applies to; a changed address is checked again. | New column (internal). |
 | `obit_confirmed` | **IN DEVELOPMENT** (uncommitted `linking.py`): edict lead confirmed by a matching obituary. | – |
 | `expected_edict_window` | **IN DEVELOPMENT:** "start/end" ISO window in which an obituary lead's edict is expected. | – |
 

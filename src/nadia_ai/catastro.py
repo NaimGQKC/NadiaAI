@@ -201,11 +201,14 @@ def lookup_rc_by_address(
         return None
     sigla, calle, numero = parsed
 
+    # Catastro spelling: keeps the Ñ (LOGROÑO) and has its own province names.
+    from nadia_ai.utils.address_check import _upper, catastro_province
+
     params = {
-        "Provincia": strip_accents(provincia).upper(),
-        "Municipio": strip_accents(municipio).upper(),
+        "Provincia": catastro_province(provincia),
+        "Municipio": _upper(municipio),
         "Sigla": sigla,
-        "Calle": strip_accents(calle).upper(),
+        "Calle": _upper(calle),
         "Numero": numero,
         "Bloque": "",
         "Escalera": "",

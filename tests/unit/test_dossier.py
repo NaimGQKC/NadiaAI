@@ -368,3 +368,16 @@ def test_board_lists_registry_result_per_lead(client):
 
 def test_build_dossier_unknown_lead_is_none(db_conn):
     assert build_dossier(db_conn, 42) is None
+
+
+def test_dossier_shows_address_check_and_flat_references(client):
+    assert "Sin comprobar todavía" in client.get("/lead/1").get_data(as_text=True)
+    c = dash.get_connection()
+    c.execute(
+        "UPDATE leads SET address_check='ambiguous', address_check_detail='esc. 1 03-B; esc. 2 03-B',"
+        " address_refs='[\"1111111XM1111A0001AB\",\"1111111XM1111A0002CD\"]' WHERE id=1"
+    )
+    c.commit()
+    html = client.get("/lead/1").get_data(as_text=True)
+    assert "coinciden varios pisos" in html and "esc. 2 03-B" in html
+    assert "1111111XM1111A0001AB / 1111111XM1111A0002CD" in html

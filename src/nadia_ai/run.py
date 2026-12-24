@@ -235,6 +235,22 @@ def run_pipeline(days: int = 90) -> dict:
         st.set(rows_out=postal_stats.get("filled", 0), stats=postal_stats)
         logger.info("Postal-code backfill: %s", postal_stats)
 
+    # Step 7b2c2: Address check — does the parsed street/number/flat exist in the Catastro,
+    # and is it precise enough for a nota simple? Stores a verdict and the flat's reference.
+    # ADDRESS_CHECK_MAX_PER_RUN caps leads per run (~5 s each, 4 min at most); 0 disables the step.
+    with guard.step("address_check", error_key="address_check", optional=True, hard=True) as st:
+        from nadia_ai.utils.address_check import backfill_address_checks
+
+        _check_limit = env_int("ADDRESS_CHECK_MAX_PER_RUN", 60)
+        check_stats = (
+            backfill_address_checks(conn, limit=_check_limit, deadline=time.monotonic() + 240)
+            if _check_limit > 0 and _budget_ok("address check")
+            else {}
+        )
+        summary["address_check"] = check_stats
+        st.set(rows_out=check_stats.get("checked", 0), stats=check_stats)
+        logger.info("Address check: %s", check_stats)
+
     # Step 7b2d: Heraldo heir backfill — fill named family (spouse/children) parsed
     # deterministically from the "Sus apenados" block of Heraldo de Aragón esquelas.
     # This is the highest-value LOCAL signal (a death notice that names the heirs).
